@@ -25,9 +25,13 @@ module packages the cross-fitted one-step runner for that estimand:
   vs A0, RMSE 0.8455 vs 0.9992, calibration slope 0.847, null RMSE 0.0242);
   ``A5_riesz_nn`` failed (0/10) and is dropped. ``B0_gbm_origin`` also passed
   G2 and stays the ``g`` sensitivity comparator, per the gate's rule that a
-  ratio estimator is never chosen on max ``r_a``, ESS or sign alone;
+  ratio estimator is never chosen on max ``r_a``, ESS or sign alone. Eval-row
+  logits default to the mean of the inner-fold models (``eval_mode=
+  'inner_ensemble'``), matching the context size Platt was fitted on; the
+  legacy full-data refit stays available as ``'final_refit'``;
 * inference and reporting: one-step and Hajek estimates, iid, county-clustered
-  and spatial Conley standard errors, influence concentration, and the
+  and spatial Conley standard errors, state-clustered ``CR1 + t(G_eff - 1)``
+  intervals (:func:`compute_state_cluster_inference`), influence concentration, and the
   permanent reporting invariants (per-fold plug-in versus EIF correction,
   landing ESS, maximum ratio, delivered rather than nominal shift)
   (:func:`compute_conley_inference`, :func:`score_within_state_estimate`).
@@ -52,6 +56,7 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 from scipy.special import logit
+from scipy.stats import t as student_t
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -101,6 +106,7 @@ class Classifier(Protocol):
 
 RegressorFactory = Callable[[int], Regressor]
 ClassifierFactory = Callable[[int], Classifier]
+EvalMode = Literal['inner_ensemble', 'final_refit']
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +387,7 @@ class GLearner:
     score: Literal['proba', 'decision'] = 'proba'
     inner_splits: int = 3
     salt: str = 'a7-v2'
+    eval_mode: EvalMode = 'inner_ensemble'
 
 
 def _version_pin() -> None:
@@ -478,7 +485,7 @@ def fit_platt_calibrated_origin(
     F0: np.ndarray, F1: np.ndarray, F_eval: np.ndarray, counties: np.ndarray,
     make_classifier: ClassifierFactory, *, seed: int, ids: np.ndarray | None = None,
     cap: int | None = None, salt: str = 'a7-v2', inner_splits: int = 3,
-    score: Literal['proba', 'decision'] = 'proba',
+    score: Literal['proba', 'decision'] = 'proba', eval_mode: EvalMode = 'inner_ensemble',
 ) -> tuple[np.ndarray, dict]:
     """Density ratio ``dP(A_d, X) / dP(A, X)`` at eval rows by classifying origin (0) vs shifted (1).
 
@@ -486,8 +493,13 @@ def fit_platt_calibrated_origin(
     (``F1``, label 1); both carry the row's county. Inner folds group by county, so a
     county's factual and shifted pairs are never split across inner train and
     validation, matching the outer folds' county atomicity. Platt scaling is fitted on
-    the inner out-of-fold logits; the final classifier sees every (capped) pair.
+    the inner out-of-fold logits. ``eval_mode='inner_ensemble'`` (default) applies it
+    to the mean raw eval logit of the ``inner_splits`` inner models, which were trained
+    on the same context size as the logits Platt saw; ``'final_refit'`` (legacy) fits a
+    further classifier on every (capped) pair, whose larger context made the transferred
+    calibration overconfident in the tails (3-seed A/B, Slurm 176208).
     """
+    require(eval_mode in ('inner_ensemble', 'final_refit'), f'unknown eval_mode {eval_mode!r}')
     counties = np.asarray(counties)
     require(len(F0) == len(F1) == len(counties) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
             'origin-classifier inputs are misaligned')
@@ -501,18 +513,25 @@ def fit_platt_calibrated_origin(
     require(len(np.unique(c_pair)) >= inner_splits, 'fewer counties than inner folds')
 
     oof = np.zeros(len(y_pair), dtype=np.float64)
-    inner = []
+    inner, eval_logits = [], []
     for i, (tr, va) in enumerate(GroupKFold(n_splits=inner_splits).split(X_pair, y_pair, groups=c_pair)):
         shared = set(c_pair[tr].tolist()) & set(c_pair[va].tolist())
         require(not shared, f'inner fold {i} shares counties')
         model = make_classifier(seed + i)
         model.fit(X_pair[tr], y_pair[tr])
         oof[va] = _raw_logits(model, X_pair[va], score)
+        if eval_mode == 'inner_ensemble':
+            eval_logits.append(_raw_logits(model, F_eval, score))
         inner.append(dict(n_train=int(len(tr)), n_val=int(len(va)), shared_counties=len(shared)))
-    final = make_classifier(seed + 99)
-    final.fit(X_pair, y_pair)
-    ratio, platt = platt_calibrate_odds(oof, y_pair, _raw_logits(final, F_eval, score))
-    return ratio, dict(platt, n_originals=int(len(keep)), n_pairs=int(len(y_pair)), inner_folds=inner)
+    if eval_mode == 'inner_ensemble':
+        raw_eval = np.mean(eval_logits, axis=0)
+    else:
+        final = make_classifier(seed + 99)
+        final.fit(X_pair, y_pair)
+        raw_eval = _raw_logits(final, F_eval, score)
+    ratio, platt = platt_calibrate_odds(oof, y_pair, raw_eval)
+    return ratio, dict(platt, eval_mode=eval_mode, n_originals=int(len(keep)), n_pairs=int(len(y_pair)),
+                       inner_folds=inner)
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +654,8 @@ def fit_cross_fitted_within_state(
         for g in g_learners:
             ratio, diag = fit_platt_calibrated_origin(
                 Fg_0, Fg_1, Fg_ev, data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
-                ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score)
+                ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score,
+                eval_mode=g.eval_mode)
             require(np.isfinite(ratio).all() and (ratio > 0).all(), f'{g.name}: invalid density ratio')
             result.r_a[g.name][slots] = ratio
             result.platt[g.name].append(dict(diag, fold=fold))
@@ -703,6 +723,55 @@ def compute_conley_inference(eif_centered: np.ndarray, counties: np.ndarray,
     return out
 
 
+def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray, *,
+                                    g_eff_df: float | None = None) -> dict:
+    """State-clustered SE of the mean of ``eif_centered`` with a ``CR1 + t(df_eff - 1)`` interval.
+
+    ``U_s = sum_{i in s} eif_centered_i``, ``D = sum_s U_s^2``, ``se_state = sqrt(D) / n``,
+    ``s_max_state = max_s U_s^2 / D`` and ``g_eff_state = 1 / sum_s (U_s^2 / D)^2``. The
+    degrees of freedom are ``df_eff = g_eff_df`` when given (the county ``G_eff`` in
+    :func:`score_within_state_estimate`), else ``g_eff_state``. When ``df_eff > 1``:
+    ``se_state_cr1 = se_state * sqrt(df_eff / (df_eff - 1))`` and ``t_crit`` is the 0.975
+    quantile of Student t on ``df_eff - 1`` degrees of freedom. With fewer than two states
+    or ``D == 0`` the state variance is degenerate: ``g_eff_state``, ``se_state_cr1`` and
+    ``t_crit`` are ``None``.
+    """
+    eif_centered = np.asarray(eif_centered, dtype=np.float64)
+    states = np.asarray(states).astype(str)
+    n = len(eif_centered)
+    require(n > 0 and states.shape == (n,), 'state inference inputs are misaligned')
+    _, inverse = np.unique(states, return_inverse=True)
+    U = np.bincount(inverse, weights=eif_centered)
+    G, D = int(len(U)), float(np.sum(U ** 2))
+    degenerate = G < 2 or D <= 0.0
+    shares = np.zeros_like(U) if D <= 0.0 else U ** 2 / D
+    g_eff_state = None if degenerate else float(1.0 / np.sum(shares ** 2))
+    df_eff = g_eff_state if g_eff_df is None else float(g_eff_df)
+    se_state = float(np.sqrt(D) / n)
+    se_cr1 = t_crit = None
+    if not degenerate and df_eff is not None and np.isfinite(df_eff) and df_eff > 1.0:
+        se_cr1 = float(se_state * np.sqrt(df_eff / (df_eff - 1.0)))
+        t_crit = float(student_t.ppf(0.975, df_eff - 1.0))
+    return dict(n_states=G, se_state=se_state, s_max_state=float(shares.max()) if G else 0.0,
+                g_eff_state=g_eff_state, df_eff=df_eff, df_source='g_eff_state' if g_eff_df is None else 'g_eff_df',
+                se_state_cr1=se_cr1, t_crit=t_crit)
+
+
+def _state_cr1_block(psi: float, eif_centered: np.ndarray, states: np.ndarray, g_eff_county: float,
+                     per_mmhg: Callable[[float], float]) -> dict:
+    """Per-mmHg state ``CR1 + t`` keys for one estimator: county ``G_eff`` df, plus the state-df variant."""
+    inf = compute_state_cluster_inference(eif_centered, states, g_eff_df=g_eff_county)
+    state_df = compute_state_cluster_inference(eif_centered, states)
+    inf.update(se_state_cr1_state_df=state_df['se_state_cr1'], t_crit_state_df=state_df['t_crit'])
+    se, t = inf['se_state_cr1'], inf['t_crit']
+    opt = lambda v: None if v is None else per_mmhg(v)  # noqa: E731
+    return dict(se_state_per_mmhg=per_mmhg(inf['se_state']), se_state_cr1_per_mmhg=opt(se),
+                t_crit_state_cr1=t, g_eff_state=inf['g_eff_state'],
+                se_state_cr1_state_df_per_mmhg=opt(inf['se_state_cr1_state_df']),
+                ci95_state_cr1_t_per_mmhg=None if se is None else [per_mmhg(psi - t * se), per_mmhg(psi + t * se)],
+                state_inference=inf)
+
+
 def _landing_ess(r_a: np.ndarray) -> tuple[float, float]:
     """Kish ESS of the positive excess weights ``max(r_a - 1, 0)``, and its percentage of their count."""
     excess = np.maximum(r_a - 1.0, 0.0)
@@ -722,6 +791,7 @@ def score_within_state_estimate(
     label: str, y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.ndarray, fold_ids: np.ndarray,
     counties: np.ndarray, county_locs: Mapping[str, tuple[float, float]], delivered_shift: float,
     flags: np.ndarray | None = None, *, moved: np.ndarray | None = None, delta: float | None = None,
+    states: np.ndarray | None = None,
 ) -> dict:
     """One-step and Hajek estimates with every permanent reporting invariant.
 
@@ -731,6 +801,11 @@ def score_within_state_estimate(
     the shift delivered within it, ``delta * mean(moved[stratum])``, when ``moved`` and
     ``delta`` are given (``None`` per-mmHg values when nothing in the stratum moves);
     without them every row is taken to receive ``delivered_shift``.
+
+    When ``states`` (aligned with the rows) is given, the one-step and Hajek blocks also
+    carry state-clustered ``CR1 + t(G_eff - 1)`` inference with ``G_eff`` the county
+    concentration of that estimator (:func:`compute_state_cluster_inference`), plus the
+    state-``G_eff`` variant ``se_state_cr1_state_df_per_mmhg``.
     """
     y, mu_a, mu_d, r_a = (np.asarray(v, dtype=np.float64) for v in (y, mu_a, mu_d, r_a))
     fold_ids, counties = np.asarray(fold_ids), np.asarray(counties)
@@ -790,6 +865,13 @@ def score_within_state_estimate(
                     se_sp100_per_mmhg=per_stratum(inf_f['se_spatial_100km']))
 
     sp100 = inf['se_spatial_100km']
+    state_one_step = state_hajek = {}
+    if states is not None:
+        states = np.asarray(states)
+        require(states.shape == (n,), 'states are misaligned')
+        state_one_step = _state_cr1_block(psi, eif - psi, states, inf['g_eff'], per_mmhg)
+        state_hajek = _state_cr1_block(psi_hajek, eif_hajek - np.mean(eif_hajek), states, inf_hajek['g_eff'],
+                                       per_mmhg)
     return dict(
         label=label, n=n, delivered_shift_mmhg=float(delivered_shift), r2=_r2(y, mu_a),
         wmse=_wmse(r_a, residual_sq), mean_r_a=mean_r, p99_r_a=float(np.percentile(r_a, 99)),
@@ -800,10 +882,11 @@ def score_within_state_estimate(
                       se_sp50_per_mmhg=per_mmhg(inf['se_spatial_50km']), se_sp100_per_mmhg=per_mmhg(sp100),
                       se_sp250_per_mmhg=per_mmhg(inf['se_spatial_250km']),
                       ci95_sp100_per_mmhg=[per_mmhg(psi - Z95 * sp100), per_mmhg(psi + Z95 * sp100)],
-                      inference=inf),
+                      inference=inf, **state_one_step),
         hajek_one_step=dict(psi=psi_hajek, per_mmhg=per_mmhg(psi_hajek),
                             se_cluster_per_mmhg=per_mmhg(inf_hajek['se_cluster']),
-                            se_sp100_per_mmhg=per_mmhg(inf_hajek['se_spatial_100km']), inference=inf_hajek),
+                            se_sp100_per_mmhg=per_mmhg(inf_hajek['se_spatial_100km']), inference=inf_hajek,
+                            **state_hajek),
         per_fold=per_fold, flag_stratified_descriptive=strata)
 
 
@@ -842,13 +925,13 @@ def run_within_state(
     fits = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=q_learners,
                                          g_learners=g_learners, all_states=all_states, log=log)
     target = np.asarray(data.target, dtype=bool)
-    y_t, c_t = data.y[target], np.asarray(data.counties)[target]
+    y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], np.asarray(data.states)[target]
     results = {}
     for label, q, g in combos:
         require(q in fits.mu_a and g in fits.r_a, f'{label}: unknown learner {q} or {g}')
         results[label] = score_within_state_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
                                                      fits.fold_ids, c_t, county_locs, delivered, flags,
-                                                     moved=data.moved[target], delta=delta)
+                                                     moved=data.moved[target], delta=delta, states=s_t)
     null = None
     if null_learners is not None:
         nq, ng = null_learners
@@ -861,7 +944,8 @@ def run_within_state(
                                              all_states=all_states, log=log)
         results[NULL_LABEL] = score_within_state_estimate(
             NULL_LABEL, y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
-            null.fold_ids, c_t, county_locs, null_delivered, flags, moved=moved_null[target], delta=delta)
+            null.fold_ids, c_t, county_locs, null_delivered, flags, moved=moved_null[target], delta=delta,
+            states=s_t)
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
                 null_delivered_shift=null_delivered if null is not None else None,
                 folds=fits.folds, platt=fits.platt)
