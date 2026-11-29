@@ -136,10 +136,14 @@ def clopper_pearson_one_sided(k: int, n: int, alpha: float = 0.05) -> tuple[floa
 def suite_b_record(score: Mapping[str, Any], psi_true_per_mmhg: float) -> dict:
     """Repetition record from a ``within_state.score_within_state_estimate`` result (one-step, per mmHg)."""
     o = score['one_step']
+    st_inf = o.get('state_inference') or {}
     return dict(status='ok', psi_true=float(psi_true_per_mmhg), est=float(o['per_mmhg']),
-                se=dict(state_cr1_t=o.get('se_state_cr1_per_mmhg'), state=o.get('se_state_per_mmhg'),
+                se=dict(state_cr1_t=o.get('se_state_cr1_per_mmhg'),
+                        state_cr1_state_df_t=o.get('se_state_cr1_state_df_per_mmhg'),
+                        state=o.get('se_state_per_mmhg'),
                         cluster=o['se_cluster_per_mmhg'], sp100=o['se_sp100_per_mmhg']),
-                crit=dict(state_cr1_t=o.get('t_crit_state_cr1')))
+                crit=dict(state_cr1_t=o.get('t_crit_state_cr1'),
+                          state_cr1_state_df_t=st_inf.get('t_crit_state_df')))
 
 
 T_INTERVAL_SE_KEYS = frozenset({'state_cr1_t', 'state_cr1_state_df_t'})
@@ -178,11 +182,15 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     require(scenario in SUITE_B_SCENARIOS, f'unknown Suite B scenario {scenario!r}')
     n_total = len(records)
     require(n_total > 0, 'no repetitions')
-    truths = {float(r['psi_true']) for r in records if 'psi_true' in r}
+    truths = {float(r['psi_true']) for r in records if r.get('psi_true') is not None}
     require(len(truths) <= 1, 'repetitions disagree on psi_true')
-    psi = truths.pop() if truths else 0.0
     usable = [iv for iv in (_interval(r, se_key) for r in records) if iv is not None]
     n_ok, n_fail = len(usable), n_total - len(usable)
+    if n_ok > 0:
+        require(len(truths) == 1, 'missing psi_true on usable repetitions')
+    psi = truths.pop() if truths else float('nan')
+    if n_ok > 0:
+        require(bool(np.isfinite(psi)), 'psi_true must be finite')
     est = np.asarray([u[0] for u in usable])
     covered = sum(abs(e - psi) <= c * s for e, s, c in usable)
     rejected = sum(abs(e) > c * s for e, s, c in usable)
