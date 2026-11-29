@@ -122,8 +122,8 @@ def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f'atlas is missing columns {missing}')
     pop = pd.to_numeric(atlas_df['covered_population'], errors='coerce')
     deficit = pd.to_numeric(atlas_df['oxygen_deficit_mmhg'], errors='coerce')
-    keep = ((atlas_df['scenario'] == 'distributed') & (atlas_df['status'] == 'complete') & (pop > 0)
-            & np.isfinite(deficit))
+    keep = ((atlas_df['scenario'] == 'distributed') & (atlas_df['status'] == 'complete') & np.isfinite(pop)
+            & (pop > 0) & np.isfinite(deficit))
     if not bool(keep.any()):
         raise ValueError('no distributed, complete, populated atlas rows with a finite deficit')
     at = pd.DataFrame({'county_id': _fips5(atlas_df.loc[keep, 'county_id'], 'county_id'),

@@ -148,3 +148,15 @@ def test_pair_elevcan_with_atlas_matches_float_county_ids():
     assert len(paired) == 1
     assert paired.loc[0, 'county_fips'] == '01001'
     assert paired.loc[0, ul.EXPOSURE_COL] == pytest.approx(2.0)
+
+
+def test_aggregate_atlas_excludes_nonfinite_population_weights():
+    """Review counterexample: inf covered_population must not poison county exposure to NaN."""
+    atlas = pd.DataFrame([
+        {'county_id': '01001', 'tract_id': 't1', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100.0, 'oxygen_deficit_mmhg': 2.0},
+        {'county_id': '01001', 'tract_id': 't2', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': float('inf'), 'oxygen_deficit_mmhg': 3.0},
+    ])
+    agg = ul.aggregate_atlas_county_exposure(atlas)
+    assert len(agg) == 1 and agg.loc[0, ul.EXPOSURE_COL] == pytest.approx(2.0)
