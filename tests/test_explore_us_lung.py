@@ -165,8 +165,8 @@ def test_aggregate_atlas_excludes_nonfinite_population_weights():
 
 
 def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
-    """Review counterexamples: 1001020100, '01001020100', and '1001020100.0' are the same 11-digit tract."""
-    for dup in ('01001020100', '1001020100.0', 1001020100.0):
+    """Review counterexamples: 1001020100, '01001020100', '1001020100.0', '+1001020100.0', '1.0010201e9'."""
+    for dup in ('01001020100', '1001020100.0', 1001020100.0, '+1001020100.0', '1.0010201e9'):
         atlas = pd.DataFrame([
             {'county_id': '01001', 'tract_id': 1001020100, 'scenario': 'distributed', 'status': 'complete',
              'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},

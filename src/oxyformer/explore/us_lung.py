@@ -111,30 +111,23 @@ def _fips5(series: pd.Series, field: str) -> pd.Series:
 
 
 def _tract_id_key(series: pd.Series) -> pd.Series:
-    """Canonical tract key: integral numeric FIPS codes (int, float, or decimal string) zero-pad to 11 digits."""
+    """Canonical tract key: any finite nonnegative integral numeric representation zero-pads to 11 digits."""
+    from decimal import Decimal, InvalidOperation
     out = []
     for raw in series.tolist():
-        if pd.isna(raw):
-            raise ValueError('tract_id contains missing values')
+        if pd.isna(raw) or isinstance(raw, bool):
+            raise ValueError('tract_id contains missing or boolean values')
         s = str(raw).strip()
         if not s:
             raise ValueError('tract_id contains blank values')
-        if isinstance(raw, (int, np.integer)) and not isinstance(raw, bool):
-            out.append(str(int(raw)).zfill(11))
-            continue
-        if isinstance(raw, (float, np.floating)):
-            if not np.isfinite(raw) or not float(raw).is_integer():
-                raise ValueError(f'tract_id contains non-integral numeric value {raw!r}')
-            out.append(str(int(raw)).zfill(11))
-            continue
-        # Handle digit strings ('01001020100') and integral decimal strings ('1001020100.0')
-        head, sep, tail = s.partition('.')
-        if head.isdigit() and (not sep or (tail.isdigit() and set(tail) == {'0'})):
-            out.append(str(int(head)).zfill(11))
-        elif head.isdigit() and sep and tail.isdigit():
-            raise ValueError(f'tract_id contains non-integral numeric value {raw!r}')
-        else:
+        try:
+            dec = Decimal(s)
+        except InvalidOperation:
             out.append(s)
+            continue
+        if not dec.is_finite() or dec != int(dec) or int(dec) < 0:
+            raise ValueError(f'tract_id contains invalid numeric value {raw!r}')
+        out.append(str(int(dec)).zfill(11))
     return pd.Series(out, index=series.index, dtype='object')
 
 

@@ -223,7 +223,7 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
 def format_release_gate_markdown(evaluations: Sequence[Mapping[str, Any]]) -> str:
     """Scoreboard of :func:`evaluate_release_gates` results."""
     lines = ['# Suite B release-gate scoreboard', '', f'**{EXPLORATORY_NOTE}**', '',
-             '| Scenario | SE | n ok / total | psi_0 | |bias|/SD | SE/SD | Cov95 (LB95) | Rej (UB95) | Verdict |',
+             '| Scenario | SE | n ok / total | psi_0 | abs(bias)/SD | SE/SD | Cov95 (LB95) | Rej (UB95) | Verdict |',
              '|---|---|---|---:|---:|---:|---|---|---|']
     for e in evaluations:
         rej = 'n/a' if e['null_rejection_ub95'] is None else f"{e['null_rejection_ub95']:.4f}"
