@@ -459,6 +459,85 @@ owner_decisions:
     permanent_reporting_invariant: "Every causal readout reports per-fold plug-in vs EIF correction separately, landing ESS / max ratio, and delivered (not nominal) shift."
     certifies_release_criteria: false
 
+  # Owner decisions of 2026-11-28 and 2026-11-29:
+  #   - 2026-11-28 02:56Z (card 213b4a9f-4778-5d68-8c38-d9cc77d44bca): approved US lung cancer (elevcan) + packaging 3 external anchors (PR #110, dev a2cab81).
+  #   - 2026-11-28 15:08Z (card e792405c-1b7b-5ddd-ae76-db3deceb49d2): approved 4x1,000 Suite B confirmatory sweep (115.88 H100-h; isolated SE undercoverage & A7-g transfer mismatch).
+  #   - 2026-11-28 23:41Z (card 32f966b9-608e-5e56-ac0b-eb3cb37fb89d): approved inner_ensemble Platt + state CR1+t inference + packaging US lung & Suite B (PR #111, dev 3ea25a1).
+  #   - 2026-11-29 02:29Z ("Go with your recommendation"): approved fresh pre-registered 4x1,000 Suite B certification on dev 3ea25a1 (base_seed 2026112900, 120.78 H100-h).
+  #   - 2026-11-29 13:34Z (card 5728a5c5-8be1-510c-8b13-8984da0c2dd4): approved 3ea25a1 real-USALEEP verification + this governance PR updating configs/approvals.yaml and docs/plan/OXYFORMER_V2_PLAN.md.
+  suite_b_certification_and_external_readouts_2026_11_29:
+    decided_on: "2026-11-29"
+    owner_input_request_ids:
+      - "213b4a9f-4778-5d68-8c38-d9cc77d44bca"
+      - "e792405c-1b7b-5ddd-ae76-db3deceb49d2"
+      - "32f966b9-608e-5e56-ac0b-eb3cb37fb89d"
+      - "5728a5c5-8be1-510c-8b13-8984da0c2dd4"
+    code_revision: "3ea25a1"
+    gsim_density_ratio_outcome:
+      completed_on: "2026-11-27"
+      slurm_jobs: [175340, 175341]
+      winner_primary_g: "A7-g (frozen TabICLClassifier v2, eval_mode='inner_ensemble', county-grouped 3-fold OOF Platt)"
+      comparator_g: "B0_gbm_origin (HistGradientBoostingClassifier, also passed G2_within_state)"
+      dropped: "A5_riesz_nn (failed G-SIM 0/10 vs A0 on G1/G2)"
+    suite_b_pre_registered_certification:
+      base_seed: 2026112900
+      disjoint_from_pilot_and_diagnostic: true
+      slurm_jobs: [176438, 176440, 176441, 177138]
+      total_h100_hours: 120.78
+      repetitions_per_scenario: 1000
+      numerical_failures: 0
+      numerical_failure_ub95_per_scenario_n1000: 0.0030
+      numerical_failure_ub95_pooled_n4000: 0.00075
+      inference_rule: "state_cr1_t (state-clustered CR1 SE with df_eff = min(g_eff_county, g_eff_state) and Student-t_{0.975, df_eff - 1})"
+      primary_model: "A6-Q + A7-g (TabICLv2 inner_ensemble)"
+      primary_verdict: "PASS_4_OF_4"
+      scenarios_a6_a7:
+        SB1_null_spatial: {psi_0: 0.00000, abs_bias_over_sd: 0.057, se_cr1_over_sd: 1.037, cov95: 0.975, cov_lb95: 0.9653, null_rej: 0.025, null_rej_ub95: 0.0347, verdict: "PASS"}
+        SB2_nonlinear_interact: {psi_0: 0.04909, abs_bias_over_sd: 0.030, se_cr1_over_sd: 1.097, cov95: 0.978, cov_lb95: 0.9687, verdict: "PASS"}
+        SB3_sign_changing: {psi_0: 0.02334, abs_bias_over_sd: 0.072, se_cr1_over_sd: 1.094, cov95: 0.974, cov_lb95: 0.9641, verdict: "PASS"}
+        SB4_flag3_heterosked_spatial: {psi_0: 0.04270, abs_bias_over_sd: 0.054, se_cr1_over_sd: 1.074, cov95: 0.976, cov_lb95: 0.9664, verdict: "PASS"}
+    real_usaleep_3ea25a1_readout:
+      status: "diagnostic_and_exploratory_only"
+      reason_not_confirmatory_release: "Within-state unit_scale A6+A7 county G_eff is 22.1 (< release_gates.influence_concentration.g_eff_min = 30) and within-state estimand drops county fixed effects (strong opposing observed confounding in block drops, Slurm 175399)."
+      unit_scale:
+        slurm_job: 177275
+        wandb_run: "364nqs3p"
+        targets: 36384
+        movers: 25597
+        delivered_shift_mmhg: 1.4070
+        a6_a7_per_mmhg: 0.0362
+        a6_a7_se_sp100: 0.0186
+        a6_a7_ci95_sp100: [-0.0002, 0.0726]
+        a6_a7_se_state_cr1: 0.0180
+        a6_a7_t_crit_state_cr1: 2.28
+        a6_a7_g_eff_state: 9.5
+        a6_a7_ci95_state_cr1_t: [-0.0049, 0.0773]
+        a6_a7_s_max_cnty: 0.146
+        a6_a7_g_eff_cnty: 22.1
+        a6_gbm_per_mmhg: 0.0419
+        a6_gbm_ci95_state_cr1_t: [-0.0013, 0.0850]
+        null_per_mmhg: 0.0120
+        null_ci95_state_cr1_t: [-0.0084, 0.0324]
+      exact_sensitivity:
+        slurm_job: 177276
+        wandb_run: "3jcpvqtc"
+        targets: 25471
+        movers: 17338
+        delivered_shift_mmhg: 1.3614
+        a6_a7_per_mmhg: 0.0594
+        a6_a7_ci95_state_cr1_t: [0.0138, 0.1050]
+        a6_a7_s_max_cnty: 0.121
+        a6_a7_g_eff_cnty: 28.1
+        a6_gbm_per_mmhg: 0.0446
+        a6_gbm_ci95_state_cr1_t: [-0.0060, 0.0953]
+        a6_gbm_g_eff_cnty: 44.4
+    external_exploratory_endpoints:
+      peru_endes_hb: {slurm_job: 175559, wandb_run: "1iq34pca", module: "src/oxyformer/explore/anchors.py", pr: 110, status: "exploratory_complete"}
+      ecuador_inec_births: {slurm_jobs: [175560, 175562, 175585], module: "src/oxyformer/explore/anchors.py", pr: 110, status: "exploratory_complete"}
+      colombia_dane_births: {slurm_jobs: [175712, 175726], wandb_run: "j8ii6gnx", module: "src/oxyformer/explore/anchors.py", pr: 110, status: "exploratory_complete"}
+      us_lung_elevcan: {slurm_job: 175785, wandb_run: "u9kypo3e", module: "src/oxyformer/explore/us_lung.py", pr: 111, status: "exploratory_complete"}
+      mexico_edr_mortality: {status: "paused_blocked", blocker: "CONAPO pobproy_quinq1.csv dictionary HTTP 403 and uninspected municipality crosswalk in configs/sources/mexico.json"}
+
 # Not yet approved. A unit that needs one of these must stop and report; the orchestrator brings it to the owner.
 pending_owner_approval:
   - any relief, flag or distance sensitivity analyses beyond plan_fixed
