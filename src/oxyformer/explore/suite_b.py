@@ -100,6 +100,12 @@ def fit_baseline_m0(X: np.ndarray, states: np.ndarray, y: np.ndarray, *, seed: i
     model = ExtraTreesRegressor(n_estimators=n_estimators, min_samples_leaf=10, max_features=0.7, bootstrap=True,
                                 oob_score=True, n_jobs=4, random_state=seed)
     model.fit(features, np.asarray(y, dtype=np.float64))
+    oob_hits = np.zeros(len(features), dtype=int)
+    for sample_idx in model.estimators_samples_:
+        oob_mask = np.ones(len(features), dtype=bool)
+        oob_mask[sample_idx] = False
+        oob_hits += oob_mask
+    require(bool((oob_hits > 0).all()), 'some rows lack out-of-bag predictions; increase n_estimators')
     return np.asarray(model.oob_prediction_, dtype=np.float64)
 
 

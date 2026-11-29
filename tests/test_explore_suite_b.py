@@ -89,6 +89,8 @@ def test_simulation_is_seeded_heteroskedastic_and_baseline_ignores_exposure():
     states = np.repeat(['01', '02'], 200)
     y = X[:, 0] + (states == '02') * 2.0 + rng.normal(0, 0.1, 400)
     m0 = sb.fit_baseline_m0(X, states, y, n_estimators=30)
+    with pytest.raises(ContractError, match='lack out-of-bag predictions'):
+        sb.fit_baseline_m0(np.zeros((100, 1)), np.repeat('01', 100), np.full(100, 10.0), n_estimators=1)
     assert m0.shape == (400,) and np.corrcoef(m0, y)[0, 1] > 0.8
 
 
