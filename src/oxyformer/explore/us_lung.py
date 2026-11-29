@@ -181,16 +181,19 @@ def run_us_lung_spec(
     a = sub[EXPOSURE_COL].to_numpy(dtype=np.float64)
     X = sub[list(spec.covariates)].apply(pd.to_numeric, errors='coerce').to_numpy(dtype=np.float64)
     counties = sub['county_fips'].to_numpy(dtype=str)
-    states = sub['state_fips'].to_numpy(dtype=str) if spec.within_state else np.full(len(sub), 'US')
+    geo_states = sub['state_fips'].to_numpy(dtype=str)
+    states = geo_states if spec.within_state else np.full(len(sub), 'US')
     support = compute_within_state_support(a, X, states, delta=spec.delta, bin_width=spec.bin_width,
                                            min_bin_tracts=2, caliper=spec.caliper, zero_iqr_mode='unit_scale')
     data = WithinStateInputs(ids=counties.copy(), a=a, y=y_all[rows], X=X,
                              counties=counties, states=states, target=support.supported, moved=support.moved)
     out = run_within_state(data, delta=spec.delta, county_locs=county_locs, q_learners=q_learners,
                            g_learners=g_learners, null_learners=null_learners if spec.run_null else None,
-                           combos=combos, n_splits=n_splits, null_seed=null_seed, log=log)
+                           combos=combos, inference_states=geo_states, n_splits=n_splits,
+                           null_seed=null_seed, log=log)
     return dict(LABELS, spec=spec._asdict(), n_matched=int(len(sub)), n_targets=support.n_targets,
-                n_movers=support.n_movers, n_states=int(len(np.unique(states[support.supported]))),
+                n_movers=support.n_movers, n_states=int(len(np.unique(geo_states[support.supported]))),
+                n_strata=int(len(np.unique(states[support.supported]))),
                 delivered_shift_mmhg=float(out['delivered_shift']), results=out['results'], folds=out['folds'],
                 platt=out['platt'])
 

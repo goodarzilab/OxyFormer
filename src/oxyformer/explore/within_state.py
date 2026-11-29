@@ -908,14 +908,19 @@ def run_within_state(
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     null_learners: tuple[Sequence[QLearner], Sequence[GLearner]] | None = None,
     combos: Sequence[tuple[str, str, str]] = DEFAULT_COMBOS, flags: np.ndarray | None = None,
+    inference_states: np.ndarray | None = None,
     n_splits: int = 5, null_seed: int = NULL_SEED, log: Callable[[str], None] | None = None,
 ) -> dict:
     """Cross-fit every learner on shared folds, then score each (Q, g) combination and the null.
 
-    ``flags`` aligns with the target rows. The null permutes A within state (moved fixed),
-    reuses the outer folds and scores its first Q with its first g.
+    ``flags`` aligns with the target rows. ``inference_states`` (default ``data.states``)
+    gives the state cluster labels used for state-clustered CR1 inference, allowing no-FE
+    comparisons to keep geographic state clustering. The null permutes A within state
+    (moved fixed), reuses the outer folds and scores its first Q with its first g.
     """
     require(n_splits >= 2, 'at least two outer folds required')
+    inf_states = np.asarray(data.states if inference_states is None else inference_states)
+    require(len(inf_states) == len(data.a), 'inference_states is misaligned')
     splits = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
     all_states = sorted(np.unique(data.states).tolist())
     n_t = int(np.asarray(data.target).sum())
@@ -925,7 +930,7 @@ def run_within_state(
     fits = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=q_learners,
                                          g_learners=g_learners, all_states=all_states, log=log)
     target = np.asarray(data.target, dtype=bool)
-    y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], np.asarray(data.states)[target]
+    y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], inf_states[target]
     results = {}
     for label, q, g in combos:
         require(q in fits.mu_a and g in fits.r_a, f'{label}: unknown learner {q} or {g}')

@@ -183,11 +183,11 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     require(scenario in SUITE_B_SCENARIOS, f'unknown Suite B scenario {scenario!r}')
     n_total = len(records)
     require(n_total > 0, 'no repetitions')
-    truths = {float(r['psi_true']) for r in records if r.get('psi_true') is not None}
-    require(len(truths) <= 1, 'repetitions disagree on psi_true')
     usable = [iv for iv in (_interval(r, se_key) for r in records) if iv is not None]
     n_ok, n_fail = len(usable), n_total - len(usable)
-    psi = float(usable[0][3]) if n_ok > 0 else (next(iter(truths)) if truths else float('nan'))
+    truths = {u[3] for u in usable}
+    require(len(truths) <= 1, 'repetitions disagree on psi_true')
+    psi = float(next(iter(truths))) if truths else float('nan')
     est = np.asarray([u[0] for u in usable])
     covered = sum(abs(e - p) <= c * s for e, s, c, p in usable)
     rejected = sum(abs(e) > c * s for e, s, c, _ in usable)

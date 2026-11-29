@@ -125,8 +125,10 @@ def test_run_us_lung_spec_end_to_end_with_sklearn_learners():
                                    q_learners=q, g_learners=g, combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')],
                                    n_splits=3)
     one = national['results'][ws.PRIMARY_LABEL]['one_step']
-    assert national['n_states'] == 1 and one['se_state_cr1_per_mmhg'] is None
-    assert 'n/a' in ul.format_us_lung_markdown([national])
+    assert national['n_strata'] == 1 and national['n_states'] > 1
+    assert one['state_inference']['n_states'] == national['n_states']
+    assert one['se_state_cr1_per_mmhg'] is not None and np.isfinite(one['se_state_cr1_per_mmhg'])
+    assert ul.EXPLORATORY_NOTE in ul.format_us_lung_markdown([national])
 
 
 def test_run_us_lung_spec_refuses_forbidden_covariates_before_fitting():

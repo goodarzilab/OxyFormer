@@ -182,6 +182,12 @@ def test_evaluate_release_gates_rejects_missing_psi_true():
     recs[0]['psi_true'] = 0.0
     ev_one = sb.evaluate_release_gates(recs, scenario='SB1_null_spatial', min_reps=10)
     assert ev_one['n_ok'] == 1 and ev_one['n_numerical_failure'] == 9 and ev_one['verdict'] == 'FAIL'
+    ev_inf = sb.evaluate_release_gates(
+        [{'status': 'ok', 'psi_true': 0.0, 'est': 0.0, 'se': {'state_cr1_t': 1.0}, 'crit': {'state_cr1_t': 2.0}},
+         {'status': 'numerical_failure', 'psi_true': float('inf')}],
+        scenario='SB1_null_spatial', min_reps=2,
+    )
+    assert ev_inf['n_ok'] == 1 and ev_inf['n_numerical_failure'] == 1 and ev_inf['n_total'] == 2
 
 
 def test_evaluate_release_gates_rejects_missing_t_critical_value():
