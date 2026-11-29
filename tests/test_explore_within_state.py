@@ -9,6 +9,7 @@ import sys
 import numpy as np
 import pytest
 from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.model_selection import GroupKFold
 
 from oxyformer.design.support import SupportRecipe, connected_components
 from oxyformer.explore import within_state as ws
@@ -293,7 +294,7 @@ def test_learner_context_caps_bind_and_tabicl_caps_are_registered(tmp_path):
         data, splits, delta=2.0, q_learners=[ws.QLearner('q', lambda s: RecQ(), 0, context_cap=100)],
         g_learners=[ws.GLearner('g', lambda s: RecG(max_iter=500), 0, original_cap=60)])
     assert len(seen['q']) == 5 and max(seen['q']) <= 100
-    assert len(seen['g']) == 5 * 4 and max(seen['g']) <= 2 * 60
+    assert len(seen['g']) == 5 * 3 and max(seen['g']) <= 2 * 60        # inner_ensemble: no 4th refit
 
 
 def test_module_imports_without_tabicl_or_wandb(monkeypatch, tmp_path):
@@ -390,8 +391,9 @@ def test_platt_origin_inner_folds_are_county_atomic_and_null_odds_near_one():
             self.pred_counties |= set(X[:, 0].tolist())
             return self.model.predict_proba(X[:, 1:])
 
-    ratio, diag = ws.fit_platt_calibrated_origin(F0, F1, F_ev, counties, lambda s: Recorder(), seed=0)
-    assert len(calls) == 4
+    ratio, diag = ws.fit_platt_calibrated_origin(F0, F1, F_ev, counties, lambda s: Recorder(), seed=0,
+                                                 eval_mode='final_refit')
+    assert len(calls) == 4 and diag['eval_mode'] == 'final_refit'
     for inner in calls[:3]:
         assert inner.fit_counties and inner.pred_counties
         assert inner.fit_counties.isdisjoint(inner.pred_counties)
@@ -655,3 +657,139 @@ def test_flag_strata_divide_by_the_shift_delivered_within_each_stratum():
     payload = dict(ws.LABELS, config=dict(census={}, zero_iqr_mode='unit_scale'), delta=2.0, n_targets=n,
                    n_movers=20, delivered_shift_mmhg=1.0, identification_disclosure='-', results={'x': res})
     assert 'one-step n/a y/mmHg (cluster SE n/a, Sp-100 SE n/a)' in ws._readout(payload, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# (g) A7-g inner-ensemble eval logits; state-clustered CR1 + t(G_eff - 1)
+# ---------------------------------------------------------------------------
+
+def origin_pairs(seed=3, n=600, n_counties=24):
+    rng = np.random.default_rng(seed)
+    counties = np.asarray([f'01{c:03d}' for c in rng.integers(0, n_counties, n)])
+    F0 = rng.normal(size=(n, 3))
+    F1 = F0 + np.asarray([0.6, 0.0, 0.0])                    # shifted copies: a learnable density ratio
+    return F0, F1, rng.normal(size=(150, 3)), counties
+
+
+def test_inner_ensemble_averages_inner_fold_logits_without_a_final_fit():
+    F0, F1, F_ev, counties = origin_pairs()
+    built = []
+
+    def factory(seed):
+        built.append(seed)
+        return LogisticRegression(C=1.0, max_iter=500)
+
+    ratio, diag = ws.fit_platt_calibrated_origin(F0, F1, F_ev, counties, factory, seed=10)
+    assert built == [10, 11, 12] and diag['eval_mode'] == 'inner_ensemble'      # no seed + 99 refit
+    X_pair, y_pair = np.vstack([F0, F1]), np.repeat([0, 1], len(F0))
+    oof, eval_logits = np.zeros(len(y_pair)), []
+    for tr, va in GroupKFold(n_splits=3).split(X_pair, y_pair, groups=np.concatenate([counties, counties])):
+        m = LogisticRegression(C=1.0, max_iter=500).fit(X_pair[tr], y_pair[tr])
+        oof[va] = ws._raw_logits(m, X_pair[va], 'proba')
+        eval_logits.append(ws._raw_logits(m, F_ev, 'proba'))
+    expected, platt = ws.platt_calibrate_odds(oof, y_pair, np.mean(eval_logits, axis=0))
+    np.testing.assert_allclose(ratio, expected, rtol=1e-12)
+    assert diag['slope'] == pytest.approx(platt['slope'])
+
+    built.clear()
+    legacy, legacy_diag = ws.fit_platt_calibrated_origin(F0, F1, F_ev, counties, factory, seed=10,
+                                                         eval_mode='final_refit')
+    assert built == [10, 11, 12, 109] and legacy_diag['eval_mode'] == 'final_refit'
+    assert not np.allclose(legacy, ratio)
+    with pytest.raises(ContractError, match='unknown eval_mode'):
+        ws.fit_platt_calibrated_origin(F0, F1, F_ev, counties, factory, seed=10, eval_mode='mean_ratio')
+
+
+def test_glearner_eval_mode_defaults_to_inner_ensemble_and_propagates():
+    assert ws.GLearner('g', ws.logit_classifier_factory, seed=0).eval_mode == 'inner_ensemble'
+    data = synthetic_inputs(n_states=3, counties_per_state=8, tracts=6)
+    splits = ws.make_balanced_county_folds(data.counties, data.states, data.a, 3)
+    g_new = logistic_g('new')
+    g_old = ws.GLearner('old', g_new.factory, seed=0, eval_mode='final_refit')
+    fit = ws.fit_cross_fitted_within_state(data, splits, delta=2.0, q_learners=[], g_learners=[g_new, g_old])
+    assert {d['eval_mode'] for d in fit.platt['new']} == {'inner_ensemble'}
+    assert {d['eval_mode'] for d in fit.platt['old']} == {'final_refit'}
+
+
+def test_state_cluster_inference_exact_cr1_t_math():
+    u = np.asarray([1.0, 2.0, -0.5, -1.5, 0.5, -1.5])         # centred; U_s = (3, -2, -1), D = 14
+    states = np.asarray(['A', 'A', 'B', 'B', 'C', 'C'])
+    se = np.sqrt(14.0) / 6.0
+    own = ws.compute_state_cluster_inference(u, states)        # g_eff_state = 1 / ((81 + 16 + 1) / 196) = 2
+    assert own['n_states'] == 3 and own['se_state'] == pytest.approx(se)
+    assert own['s_max_state'] == pytest.approx(9.0 / 14.0) and own['g_eff_state'] == pytest.approx(2.0)
+    assert own['df_source'] == 'g_eff_state' and own['df_eff'] == pytest.approx(2.0)
+    assert own['se_state_cr1'] == pytest.approx(se * np.sqrt(2.0))
+    assert own['t_crit'] == pytest.approx(12.706204736174707)            # t_{0.975}(1)
+    # Supplying a larger county g_eff_df must never exceed g_eff_state (review counterexample: 2 states, 100 counties)
+    capped = ws.compute_state_cluster_inference(u, states, g_eff_df=5.0)
+    assert capped['df_source'] == 'g_eff_state' and capped['df_eff'] == pytest.approx(2.0)
+    assert capped['t_crit'] == pytest.approx(12.706204736174707)
+    two_st = ws.compute_state_cluster_inference(np.r_[np.ones(50), -np.ones(50)], np.repeat(['A', 'B'], 50),
+                                                g_eff_df=100.0)
+    assert two_st['df_eff'] == pytest.approx(2.0) and two_st['t_crit'] == pytest.approx(12.706204736174707)
+    tighter = ws.compute_state_cluster_inference(u, states, g_eff_df=1.5)
+    assert tighter['df_source'] == 'g_eff_df' and tighter['df_eff'] == pytest.approx(1.5)
+    for df in (1.0, 0.5, 0.0):
+        low = ws.compute_state_cluster_inference(u, states, g_eff_df=df)
+        assert low['se_state_cr1'] is None and low['t_crit'] is None and low['se_state'] == pytest.approx(se)
+
+
+def test_state_cluster_inference_single_state_is_degenerate():
+    u = np.asarray([1.0, -2.0, 0.5, 0.5])
+    one = ws.compute_state_cluster_inference(u, np.full(4, 'US'), g_eff_df=40.0)
+    assert one['n_states'] == 1 and one['g_eff_state'] is None
+    assert one['se_state_cr1'] is None and one['t_crit'] is None
+    rng = np.random.default_rng(4)
+    n = 60
+    y, mu_a = rng.normal(size=n), rng.normal(size=n) * 0.1
+    res = ws.score_within_state_estimate('x', y, mu_a, mu_a + 0.2, np.exp(rng.normal(0, 0.3, n)), np.arange(n) % 5,
+                                         np.asarray([f'c{i % 12}' for i in range(n)]), {}, 1.0,
+                                         states=np.full(n, 'US'))
+    assert res['one_step']['ci95_state_cr1_t_per_mmhg'] is None
+    assert res['hajek_one_step']['se_state_cr1_per_mmhg'] is None and res['one_step']['g_eff_state'] is None
+
+
+def test_score_state_cr1_uses_county_g_eff_df_for_one_step_and_hajek():
+    rng = np.random.default_rng(8)
+    n = 400
+    counties = np.asarray([f'{s:02d}{c:03d}' for s, c in zip(rng.integers(1, 9, n), rng.integers(0, 6, n))])
+    states = np.asarray([c[:2] for c in counties])
+    y, mu_a = rng.normal(size=n), rng.normal(size=n) * 0.2
+    mu_d, r_a = mu_a + 0.1, np.exp(rng.normal(0.0, 0.4, n))
+    base = ws.score_within_state_estimate('x', y, mu_a, mu_d, r_a, np.arange(n) % 5, counties, {}, 1.4)
+    res = ws.score_within_state_estimate('x', y, mu_a, mu_d, r_a, np.arange(n) % 5, counties, {}, 1.4, states=states)
+    for key in ('one_step', 'hajek_one_step'):
+        assert base[key].items() <= res[key].items()                        # every legacy key is unchanged
+        assert 'se_state_cr1_per_mmhg' not in base[key]
+    eif = (mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)
+    psi = eif.mean()
+    os_ = res['one_step']
+    ref = ws.compute_state_cluster_inference(eif - psi, states, g_eff_df=os_['inference']['g_eff'])
+    assert os_['state_inference']['df_eff'] == pytest.approx(min(os_['inference']['g_eff'], os_['g_eff_state']))
+    assert os_['se_state_per_mmhg'] == pytest.approx(ref['se_state'] / 1.4)
+    assert os_['se_state_cr1_per_mmhg'] == pytest.approx(ref['se_state_cr1'] / 1.4)
+    assert os_['t_crit_state_cr1'] == pytest.approx(ref['t_crit'])
+    lo, hi = os_['ci95_state_cr1_t_per_mmhg']
+    assert lo == pytest.approx((psi - ref['t_crit'] * ref['se_state_cr1']) / 1.4)
+    assert hi == pytest.approx((psi + ref['t_crit'] * ref['se_state_cr1']) / 1.4)
+    own = ws.compute_state_cluster_inference(eif - psi, states)
+    assert os_['g_eff_state'] == pytest.approx(own['g_eff_state'])
+    assert os_['se_state_cr1_state_df_per_mmhg'] == pytest.approx(own['se_state_cr1'] / 1.4)
+    hj = res['hajek_one_step']
+    assert hj['state_inference']['df_eff'] == pytest.approx(min(hj['inference']['g_eff'], hj['g_eff_state']))
+    assert hj['se_state_cr1_per_mmhg'] > hj['se_state_per_mmhg'] > 0
+    assert json.loads(json.dumps(res))['one_step']['state_inference']['df_source'] == 'g_eff_state'
+
+
+def test_run_within_state_passes_target_states_to_every_estimate():
+    data = synthetic_inputs(n_states=4, counties_per_state=8, tracts=6)
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[linear_q('A6-Q')],
+                              g_learners=[logistic_g('A7-g')], combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')],
+                              null_learners=([linear_q('A6-Q')], [logistic_g('A7-g')]))
+    for label in (ws.PRIMARY_LABEL, ws.NULL_LABEL):
+        for key in ('one_step', 'hajek_one_step'):
+            block = out['results'][label][key]
+            assert block['state_inference']['n_states'] == 4 and block['se_state_cr1_per_mmhg'] > 0
+            assert len(block['ci95_state_cr1_t_per_mmhg']) == 2
+    assert {d['eval_mode'] for d in out['platt']['A7-g']} == {'inner_ensemble'}

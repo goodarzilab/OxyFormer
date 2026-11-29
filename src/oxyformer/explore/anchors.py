@@ -1485,8 +1485,10 @@ def fit_weighted_platt_calibrated_origin(
     ids_pos = np.asarray(ids)[pos] if ids is not None else None
     w = w / w.mean()
     if np.allclose(w, 1.0, rtol=0.0, atol=1e-12):
+        # Pinned to the legacy full-data refit so the uniform path matches the weighted one below.
         ratio, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed, ids=ids_pos,
-                                                  cap=cap, salt=salt, inner_splits=inner_splits, score=score)
+                                                  cap=cap, salt=salt, inner_splits=inner_splits, score=score,
+                                                  eval_mode='final_refit')
         return ratio, dict(diag, weighting='uniform')
     keep = np.arange(len(F0))
     if cap is not None:                             # outcome-blind hash cap on positive-weight originals
