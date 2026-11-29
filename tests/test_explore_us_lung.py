@@ -183,3 +183,17 @@ def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
     ])
     with pytest.raises(ValueError, match='exceeds 11-digit'):
         ul.aggregate_atlas_county_exposure(too_long)
+    cross_county = pd.DataFrame([
+        {'county_id': '01001', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
+        {'county_id': '01003', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 300, 'oxygen_deficit_mmhg': 6.0},
+    ])
+    with pytest.raises(ValueError, match='more than once'):
+        ul.aggregate_atlas_county_exposure(cross_county)
+    bad_prefix = pd.DataFrame([
+        {'county_id': '01003', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
+    ])
+    with pytest.raises(ValueError, match='disagrees with its county_id'):
+        ul.aggregate_atlas_county_exposure(bad_prefix)

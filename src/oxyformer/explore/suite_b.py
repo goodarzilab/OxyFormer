@@ -170,8 +170,9 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
                            min_reps: int = RELEASE_GATES['min_repetitions_per_scenario']) -> dict:
     """Score one scenario's repetitions against the release gates (``retain_no_retry``).
 
-    A record is a numerical failure when its status is not ``'ok'`` or its estimate, SE or
-    critical value (default ``Z95``) for ``se_key`` is missing or non-finite. Failures stay
+    A record is a numerical failure when its status is not ``'ok'`` or its ``psi_true``,
+    estimate, SE or critical value (explicitly required for ``T_INTERVAL_SE_KEYS``, default
+    ``Z95`` otherwise) for ``se_key`` is missing or non-finite. Failures stay
     in every denominator: coverage is ``covered / n_total`` and null rejections are
     ``(rejected + failures) / n_total``, both bounded by one-sided 95% Clopper-Pearson
     (``rejection_rate`` itself counts usable repetitions only).

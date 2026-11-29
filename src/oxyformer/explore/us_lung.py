@@ -155,8 +155,11 @@ def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
     at = pd.DataFrame({'county_id': _fips5(atlas_df.loc[keep, 'county_id'], 'county_id'),
                        'tract_id': _tract_id_key(atlas_df.loc[keep, 'tract_id']),
                        'pop': pop[keep], 'w': (pop * deficit)[keep]})
-    if at.duplicated(['county_id', 'tract_id']).any():
+    if at['tract_id'].duplicated().any():
         raise ValueError('a distributed tract appears more than once in the atlas')
+    num_tract = at['tract_id'].map(lambda s: len(s) == 11 and s.isdigit())
+    if bool((num_tract & (at['tract_id'].str[:5] != at['county_id'])).any()):
+        raise ValueError('a numeric 11-digit tract_id disagrees with its county_id prefix')
     out = at.groupby('county_id', as_index=False).agg(pop_atlas=('pop', 'sum'), w=('w', 'sum'),
                                                       n_tracts=('tract_id', 'count'))
     out[EXPOSURE_COL] = out.pop('w') / out['pop_atlas']
