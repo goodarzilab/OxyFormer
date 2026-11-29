@@ -115,7 +115,7 @@ def test_release_gate_thresholds_match_approvals_yaml():
     assert g['numerical_failure_upper_max'] == gates['numerical_failure_upper_bound_max']
 
 
-def records(n, psi=0.0, se=1.0, seed=0, crit=None):
+def records(n, psi=0.0, se=1.0, seed=0, crit=ws.Z95):
     est = psi + np.random.default_rng(seed).normal(size=n)
     out = [dict(status='ok', psi_true=psi, est=float(e), se=dict(state_cr1_t=se)) for e in est]
     if crit is not None:
@@ -170,6 +170,13 @@ def test_suite_b_record_reads_state_cr1_t_from_a_within_state_score():
     ev = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', min_reps=1)
     assert ev['n_ok'] == 1 and ev['coverage'] == float(abs(rec['est']) <= rec['crit']['state_cr1_t']
                                                        * rec['se']['state_cr1_t'])
+
+
+def test_evaluate_release_gates_rejects_missing_t_critical_value():
+    """Review counterexample: missing crit for state_cr1_t marks records unusable rather than substituting Z95."""
+    recs = [{'status': 'ok', 'psi_true': 0.0, 'est': e, 'se': {'state_cr1_t': 1.0}} for e in (0.0, 3.0)]
+    ev = sb.evaluate_release_gates(recs, scenario='SB1_null_spatial', se_key='state_cr1_t', min_reps=2)
+    assert ev['n_ok'] == 0 and ev['n_numerical_failure'] == 2 and ev['verdict'] == 'FAIL'
 
 
 def test_new_modules_import_without_tabicl_torch_or_wandb():

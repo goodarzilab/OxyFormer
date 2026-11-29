@@ -137,3 +137,14 @@ def test_run_us_lung_spec_refuses_forbidden_covariates_before_fitting():
     with pytest.raises(ValueError, match='missing columns'):
         ul.run_us_lung_spec(synthetic_paired(), ul.UsLungSpec('bad', 'lung', ('smoking', 'uvb')),
                             county_locs={}, q_learners=q, g_learners=g)
+
+
+def test_pair_elevcan_with_atlas_matches_float_county_ids():
+    """Review counterexample: float-typed atlas county_id 1001.0 matches elevcan fips 1001 as 01001."""
+    elevcan = pd.DataFrame({'fips': [1001]})
+    atlas = pd.DataFrame([{'county_id': 1001.0, 'tract_id': 't1', 'scenario': 'distributed',
+                           'status': 'complete', 'covered_population': 100, 'oxygen_deficit_mmhg': 2.0}])
+    paired = ul.pair_elevcan_with_atlas(elevcan, atlas)
+    assert len(paired) == 1
+    assert paired.loc[0, 'county_fips'] == '01001'
+    assert paired.loc[0, ul.EXPOSURE_COL] == pytest.approx(2.0)

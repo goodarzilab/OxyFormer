@@ -142,13 +142,21 @@ def suite_b_record(score: Mapping[str, Any], psi_true_per_mmhg: float) -> dict:
                 crit=dict(state_cr1_t=o.get('t_crit_state_cr1')))
 
 
+T_INTERVAL_SE_KEYS = frozenset({'state_cr1_t', 'state_cr1_state_df_t'})
+
+
 def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float] | None:
-    """``(est, se, crit)`` for a usable ok record; ``None`` makes it a numerical failure."""
+    """``(est, se, crit)`` for a usable ok record; ``None`` makes it a numerical failure.
+
+    t-interval keys (``T_INTERVAL_SE_KEYS``) require an explicit finite positive critical
+    value and never silently fall back to ``Z95``.
+    """
     if rec.get('status') != 'ok':
         return None
     est, se = rec.get('est'), (rec.get('se') or {}).get(se_key)
-    crit = (rec.get('crit') or {}).get(se_key, Z95)
-    if any(v is None or not np.isfinite(v) for v in (est, se, crit)) or se <= 0:
+    crit_map = rec.get('crit') or {}
+    crit = crit_map.get(se_key) if se_key in T_INTERVAL_SE_KEYS else crit_map.get(se_key, Z95)
+    if any(v is None or not np.isfinite(v) for v in (est, se, crit)) or se <= 0 or crit <= 0:
         return None
     return float(est), float(se), float(crit)
 

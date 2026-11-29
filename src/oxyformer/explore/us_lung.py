@@ -101,6 +101,15 @@ def validate_us_lung_spec(outcome_col: str, cov_cols: Iterable[str]) -> None:
         raise ValueError('duplicate covariates')
 
 
+def _fips5(series: pd.Series, field: str) -> pd.Series:
+    """Normalise integer/float/zero-padded 5-digit county FIPS codes; reject missing or non-integral values."""
+    from oxyformer.explore.anchors import integer_codes
+    codes = integer_codes(series, field)
+    if codes.isna().any():
+        raise ValueError(f'{field} contains missing county FIPS values')
+    return codes.str.zfill(5)
+
+
 def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
     """Population-weighted county ``P_IO2`` deficit from distributed, complete, populated, finite tract rows.
 
@@ -115,11 +124,11 @@ def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
     deficit = pd.to_numeric(atlas_df['oxygen_deficit_mmhg'], errors='coerce')
     keep = ((atlas_df['scenario'] == 'distributed') & (atlas_df['status'] == 'complete') & (pop > 0)
             & np.isfinite(deficit))
-    at = pd.DataFrame({'county_id': atlas_df.loc[keep, 'county_id'].astype(str).str.zfill(5),
+    if not bool(keep.any()):
+        raise ValueError('no distributed, complete, populated atlas rows with a finite deficit')
+    at = pd.DataFrame({'county_id': _fips5(atlas_df.loc[keep, 'county_id'], 'county_id'),
                        'tract_id': atlas_df.loc[keep, 'tract_id'].astype(str),
                        'pop': pop[keep], 'w': (pop * deficit)[keep]})
-    if at.empty:
-        raise ValueError('no distributed, complete, populated atlas rows with a finite deficit')
     if at.duplicated(['county_id', 'tract_id']).any():
         raise ValueError('a distributed tract appears more than once in the atlas')
     out = at.groupby('county_id', as_index=False).agg(pop_atlas=('pop', 'sum'), w=('w', 'sum'),
@@ -133,7 +142,7 @@ def pair_elevcan_with_atlas(elevcan_df: pd.DataFrame, atlas_df: pd.DataFrame) ->
     if 'fips' not in elevcan_df.columns:
         raise ValueError('elevcan table has no fips column')
     ev = elevcan_df.copy()
-    ev['county_fips'] = pd.to_numeric(ev['fips'], errors='raise').astype(int).astype(str).str.zfill(5)
+    ev['county_fips'] = _fips5(ev['fips'], 'fips')
     if ev['county_fips'].duplicated().any():
         raise ValueError('elevcan table repeats a county')
     ev['state_fips'] = ev['county_fips'].str[:2]
