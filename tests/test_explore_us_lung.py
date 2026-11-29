@@ -165,12 +165,13 @@ def test_aggregate_atlas_excludes_nonfinite_population_weights():
 
 
 def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
-    """Review counterexample: 1001020100 and '01001020100' are the same 11-digit tract and must raise."""
-    atlas = pd.DataFrame([
-        {'county_id': '01001', 'tract_id': 1001020100, 'scenario': 'distributed', 'status': 'complete',
-         'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
-        {'county_id': '01001', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
-         'covered_population': 300, 'oxygen_deficit_mmhg': 6.0},
-    ])
-    with pytest.raises(ValueError, match='more than once'):
-        ul.aggregate_atlas_county_exposure(atlas)
+    """Review counterexamples: 1001020100, '01001020100', and '1001020100.0' are the same 11-digit tract."""
+    for dup in ('01001020100', '1001020100.0', 1001020100.0):
+        atlas = pd.DataFrame([
+            {'county_id': '01001', 'tract_id': 1001020100, 'scenario': 'distributed', 'status': 'complete',
+             'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
+            {'county_id': '01001', 'tract_id': dup, 'scenario': 'distributed', 'status': 'complete',
+             'covered_population': 300, 'oxygen_deficit_mmhg': 6.0},
+        ])
+        with pytest.raises(ValueError, match='more than once'):
+            ul.aggregate_atlas_county_exposure(atlas)
