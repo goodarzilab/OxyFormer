@@ -721,10 +721,15 @@ def test_state_cluster_inference_exact_cr1_t_math():
     assert own['df_source'] == 'g_eff_state' and own['df_eff'] == pytest.approx(2.0)
     assert own['se_state_cr1'] == pytest.approx(se * np.sqrt(2.0))
     assert own['t_crit'] == pytest.approx(12.706204736174707)            # t_{0.975}(1)
-    county = ws.compute_state_cluster_inference(u, states, g_eff_df=5.0)
-    assert county['df_source'] == 'g_eff_df' and county['g_eff_state'] == pytest.approx(2.0)
-    assert county['se_state_cr1'] == pytest.approx(se * np.sqrt(5.0 / 4.0))
-    assert county['t_crit'] == pytest.approx(2.7764451051977987)         # t_{0.975}(4)
+    # Supplying a larger county g_eff_df must never exceed g_eff_state (review counterexample: 2 states, 100 counties)
+    capped = ws.compute_state_cluster_inference(u, states, g_eff_df=5.0)
+    assert capped['df_source'] == 'g_eff_state' and capped['df_eff'] == pytest.approx(2.0)
+    assert capped['t_crit'] == pytest.approx(12.706204736174707)
+    two_st = ws.compute_state_cluster_inference(np.r_[np.ones(50), -np.ones(50)], np.repeat(['A', 'B'], 50),
+                                                g_eff_df=100.0)
+    assert two_st['df_eff'] == pytest.approx(2.0) and two_st['t_crit'] == pytest.approx(12.706204736174707)
+    tighter = ws.compute_state_cluster_inference(u, states, g_eff_df=1.5)
+    assert tighter['df_source'] == 'g_eff_df' and tighter['df_eff'] == pytest.approx(1.5)
     for df in (1.0, 0.5, 0.0):
         low = ws.compute_state_cluster_inference(u, states, g_eff_df=df)
         assert low['se_state_cr1'] is None and low['t_crit'] is None and low['se_state'] == pytest.approx(se)
@@ -761,7 +766,7 @@ def test_score_state_cr1_uses_county_g_eff_df_for_one_step_and_hajek():
     psi = eif.mean()
     os_ = res['one_step']
     ref = ws.compute_state_cluster_inference(eif - psi, states, g_eff_df=os_['inference']['g_eff'])
-    assert os_['state_inference']['df_eff'] == pytest.approx(os_['inference']['g_eff'])
+    assert os_['state_inference']['df_eff'] == pytest.approx(min(os_['inference']['g_eff'], os_['g_eff_state']))
     assert os_['se_state_per_mmhg'] == pytest.approx(ref['se_state'] / 1.4)
     assert os_['se_state_cr1_per_mmhg'] == pytest.approx(ref['se_state_cr1'] / 1.4)
     assert os_['t_crit_state_cr1'] == pytest.approx(ref['t_crit'])
@@ -772,9 +777,9 @@ def test_score_state_cr1_uses_county_g_eff_df_for_one_step_and_hajek():
     assert os_['g_eff_state'] == pytest.approx(own['g_eff_state'])
     assert os_['se_state_cr1_state_df_per_mmhg'] == pytest.approx(own['se_state_cr1'] / 1.4)
     hj = res['hajek_one_step']
-    assert hj['state_inference']['df_eff'] == pytest.approx(hj['inference']['g_eff'])
+    assert hj['state_inference']['df_eff'] == pytest.approx(min(hj['inference']['g_eff'], hj['g_eff_state']))
     assert hj['se_state_cr1_per_mmhg'] > hj['se_state_per_mmhg'] > 0
-    assert json.loads(json.dumps(res))['one_step']['state_inference']['df_source'] == 'g_eff_df'
+    assert json.loads(json.dumps(res))['one_step']['state_inference']['df_source'] == 'g_eff_state'
 
 
 def test_run_within_state_passes_target_states_to_every_estimate():

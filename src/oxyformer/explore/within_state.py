@@ -729,8 +729,9 @@ def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray
 
     ``U_s = sum_{i in s} eif_centered_i``, ``D = sum_s U_s^2``, ``se_state = sqrt(D) / n``,
     ``s_max_state = max_s U_s^2 / D`` and ``g_eff_state = 1 / sum_s (U_s^2 / D)^2``. The
-    degrees of freedom are ``df_eff = g_eff_df`` when given (the county ``G_eff`` in
-    :func:`score_within_state_estimate`), else ``g_eff_state``. When ``df_eff > 1``:
+    effective degrees of freedom are ``g_eff_state`` (or ``min(g_eff_df, g_eff_state)`` when an
+    optional tighter ``g_eff_df`` bound is supplied, so state-clustered inference never
+    overstates the independent information available across states). When ``df_eff > 1``:
     ``se_state_cr1 = se_state * sqrt(df_eff / (df_eff - 1))`` and ``t_crit`` is the 0.975
     quantile of Student t on ``df_eff - 1`` degrees of freedom. With fewer than two states
     or ``D == 0`` the state variance is degenerate: ``g_eff_state``, ``se_state_cr1`` and
@@ -746,20 +747,25 @@ def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray
     degenerate = G < 2 or D <= 0.0
     shares = np.zeros_like(U) if D <= 0.0 else U ** 2 / D
     g_eff_state = None if degenerate else float(1.0 / np.sum(shares ** 2))
-    df_eff = g_eff_state if g_eff_df is None else float(g_eff_df)
+    if degenerate:
+        df_eff, df_source = None, 'g_eff_state'
+    elif g_eff_df is None or float(g_eff_df) >= g_eff_state:
+        df_eff, df_source = g_eff_state, 'g_eff_state'
+    else:
+        df_eff, df_source = float(g_eff_df), 'g_eff_df'
     se_state = float(np.sqrt(D) / n)
     se_cr1 = t_crit = None
     if not degenerate and df_eff is not None and np.isfinite(df_eff) and df_eff > 1.0:
         se_cr1 = float(se_state * np.sqrt(df_eff / (df_eff - 1.0)))
         t_crit = float(student_t.ppf(0.975, df_eff - 1.0))
     return dict(n_states=G, se_state=se_state, s_max_state=float(shares.max()) if G else 0.0,
-                g_eff_state=g_eff_state, df_eff=df_eff, df_source='g_eff_state' if g_eff_df is None else 'g_eff_df',
+                g_eff_state=g_eff_state, df_eff=df_eff, df_source=df_source,
                 se_state_cr1=se_cr1, t_crit=t_crit)
 
 
 def _state_cr1_block(psi: float, eif_centered: np.ndarray, states: np.ndarray, g_eff_county: float,
                      per_mmhg: Callable[[float], float]) -> dict:
-    """Per-mmHg state ``CR1 + t`` keys for one estimator: county ``G_eff`` df, plus the state-df variant."""
+    """Per-mmHg state ``CR1 + t(G_eff_state - 1)`` keys for one estimator (capped at state ``G_eff``)."""
     inf = compute_state_cluster_inference(eif_centered, states, g_eff_df=g_eff_county)
     state_df = compute_state_cluster_inference(eif_centered, states)
     inf.update(se_state_cr1_state_df=state_df['se_state_cr1'], t_crit_state_df=state_df['t_crit'])

@@ -153,7 +153,10 @@ def pair_elevcan_with_atlas(elevcan_df: pd.DataFrame, atlas_df: pd.DataFrame) ->
 def load_elevcan_table(payload_tar: str | Path) -> pd.DataFrame:
     """Read ``county-data-extras.txt`` from the fetched payload (``us/elevcan_source.tar.gz`` inside)."""
     with tarfile.open(payload_tar, 'r') as outer:
-        raw = outer.extractfile('us/elevcan_source.tar.gz').read()
+        extracted = outer.extractfile('us/elevcan_source.tar.gz')
+        if extracted is None:
+            raise ValueError('payload tar is missing us/elevcan_source.tar.gz')
+        raw = extracted.read()
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as inner:
         members = [m for m in inner.getmembers() if m.name.endswith('/county-data-extras.txt')]
         if len(members) != 1:
