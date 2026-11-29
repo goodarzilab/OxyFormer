@@ -110,6 +110,28 @@ def _fips5(series: pd.Series, field: str) -> pd.Series:
     return codes.str.zfill(5)
 
 
+def _tract_id_key(series: pd.Series) -> pd.Series:
+    """Canonical tract key: integral numeric FIPS codes zero-pad to 11 digits; text IDs stay stripped."""
+    out = []
+    for raw in series.tolist():
+        if pd.isna(raw):
+            raise ValueError('tract_id contains missing values')
+        s = str(raw).strip()
+        if not s:
+            raise ValueError('tract_id contains blank values')
+        if isinstance(raw, (int, np.integer)):
+            out.append(str(int(raw)).zfill(11))
+        elif isinstance(raw, (float, np.floating)):
+            if not np.isfinite(raw) or not float(raw).is_integer():
+                raise ValueError(f'tract_id contains non-integral numeric value {raw!r}')
+            out.append(str(int(raw)).zfill(11))
+        elif s.isdigit():
+            out.append(str(int(s)).zfill(11))
+        else:
+            out.append(s)
+    return pd.Series(out, index=series.index, dtype='object')
+
+
 def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
     """Population-weighted county ``P_IO2`` deficit from distributed, complete, populated, finite tract rows.
 
@@ -127,7 +149,7 @@ def aggregate_atlas_county_exposure(atlas_df: pd.DataFrame) -> pd.DataFrame:
     if not bool(keep.any()):
         raise ValueError('no distributed, complete, populated atlas rows with a finite deficit')
     at = pd.DataFrame({'county_id': _fips5(atlas_df.loc[keep, 'county_id'], 'county_id'),
-                       'tract_id': atlas_df.loc[keep, 'tract_id'].astype(str),
+                       'tract_id': _tract_id_key(atlas_df.loc[keep, 'tract_id']),
                        'pop': pop[keep], 'w': (pop * deficit)[keep]})
     if at.duplicated(['county_id', 'tract_id']).any():
         raise ValueError('a distributed tract appears more than once in the atlas')

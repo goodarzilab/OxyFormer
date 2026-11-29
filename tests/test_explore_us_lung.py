@@ -162,3 +162,15 @@ def test_aggregate_atlas_excludes_nonfinite_population_weights():
     ])
     agg = ul.aggregate_atlas_county_exposure(atlas)
     assert len(agg) == 1 and agg.loc[0, ul.EXPOSURE_COL] == pytest.approx(2.0)
+
+
+def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
+    """Review counterexample: 1001020100 and '01001020100' are the same 11-digit tract and must raise."""
+    atlas = pd.DataFrame([
+        {'county_id': '01001', 'tract_id': 1001020100, 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
+        {'county_id': '01001', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 300, 'oxygen_deficit_mmhg': 6.0},
+    ])
+    with pytest.raises(ValueError, match='more than once'):
+        ul.aggregate_atlas_county_exposure(atlas)
