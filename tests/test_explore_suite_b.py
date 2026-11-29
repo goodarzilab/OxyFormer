@@ -175,10 +175,13 @@ def test_suite_b_record_reads_state_cr1_t_from_a_within_state_score():
 
 
 def test_evaluate_release_gates_rejects_missing_psi_true():
-    """Review counterexample: ok records without psi_true must not silently score against 0.0."""
-    recs = [{'status': 'ok', 'est': 0.0, 'se': {'state_cr1_t': 1.0}, 'crit': {'state_cr1_t': ws.Z95}}] * 10
-    with pytest.raises(ContractError, match='missing psi_true'):
-        sb.evaluate_release_gates(recs, scenario='SB2_nonlinear_interact', min_reps=10)
+    """Review counterexamples: records omitting psi_true are unusable (never borrow another record's truth)."""
+    recs = [{'status': 'ok', 'est': 0.0, 'se': {'state_cr1_t': 1.0}, 'crit': {'state_cr1_t': ws.Z95}} for _ in range(10)]
+    ev_none = sb.evaluate_release_gates(recs, scenario='SB2_nonlinear_interact', min_reps=10)
+    assert ev_none['n_ok'] == 0 and ev_none['n_numerical_failure'] == 10 and ev_none['verdict'] == 'FAIL'
+    recs[0]['psi_true'] = 0.0
+    ev_one = sb.evaluate_release_gates(recs, scenario='SB1_null_spatial', min_reps=10)
+    assert ev_one['n_ok'] == 1 and ev_one['n_numerical_failure'] == 9 and ev_one['verdict'] == 'FAIL'
 
 
 def test_evaluate_release_gates_rejects_missing_t_critical_value():

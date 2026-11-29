@@ -149,20 +149,21 @@ def suite_b_record(score: Mapping[str, Any], psi_true_per_mmhg: float) -> dict:
 T_INTERVAL_SE_KEYS = frozenset({'state_cr1_t', 'state_cr1_state_df_t'})
 
 
-def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float] | None:
-    """``(est, se, crit)`` for a usable ok record; ``None`` makes it a numerical failure.
+def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float, float] | None:
+    """``(est, se, crit, psi_true)`` for a usable ok record; ``None`` makes it a numerical failure.
 
-    t-interval keys (``T_INTERVAL_SE_KEYS``) require an explicit finite positive critical
-    value and never silently fall back to ``Z95``.
+    Every usable repetition must carry an explicit finite ``psi_true``, and t-interval keys
+    (``T_INTERVAL_SE_KEYS``) require an explicit finite positive critical value rather than
+    silently falling back to ``Z95``.
     """
     if rec.get('status') != 'ok':
         return None
-    est, se = rec.get('est'), (rec.get('se') or {}).get(se_key)
+    est, se, psi = rec.get('est'), (rec.get('se') or {}).get(se_key), rec.get('psi_true')
     crit_map = rec.get('crit') or {}
     crit = crit_map.get(se_key) if se_key in T_INTERVAL_SE_KEYS else crit_map.get(se_key, Z95)
-    if any(v is None or not np.isfinite(v) for v in (est, se, crit)) or se <= 0 or crit <= 0:
+    if any(v is None or not np.isfinite(v) for v in (est, se, crit, psi)) or se <= 0 or crit <= 0:
         return None
-    return float(est), float(se), float(crit)
+    return float(est), float(se), float(crit), float(psi)
 
 
 def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: str, se_key: str = 'state_cr1_t',
@@ -186,14 +187,10 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     require(len(truths) <= 1, 'repetitions disagree on psi_true')
     usable = [iv for iv in (_interval(r, se_key) for r in records) if iv is not None]
     n_ok, n_fail = len(usable), n_total - len(usable)
-    if n_ok > 0:
-        require(len(truths) == 1, 'missing psi_true on usable repetitions')
-    psi = truths.pop() if truths else float('nan')
-    if n_ok > 0:
-        require(bool(np.isfinite(psi)), 'psi_true must be finite')
+    psi = float(usable[0][3]) if n_ok > 0 else (next(iter(truths)) if truths else float('nan'))
     est = np.asarray([u[0] for u in usable])
-    covered = sum(abs(e - psi) <= c * s for e, s, c in usable)
-    rejected = sum(abs(e) > c * s for e, s, c in usable)
+    covered = sum(abs(e - p) <= c * s for e, s, c, p in usable)
+    rejected = sum(abs(e) > c * s for e, s, c, _ in usable)
     emp_sd = float(np.std(est, ddof=1)) if n_ok > 1 else float('nan')
     sd_ok = np.isfinite(emp_sd) and emp_sd > 0
     bias_sd = float(abs(est.mean() - psi) / emp_sd) if sd_ok else float('nan')
