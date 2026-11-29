@@ -102,16 +102,18 @@ def validate_us_lung_spec(outcome_col: str, cov_cols: Iterable[str]) -> None:
 
 
 def _fips5(series: pd.Series, field: str) -> pd.Series:
-    """Normalise integer/float/zero-padded 5-digit county FIPS codes; reject missing or non-integral values."""
+    """Normalise integer/float/zero-padded 5-digit county FIPS codes; reject missing, negative or >5-digit values."""
     from oxyformer.explore.anchors import integer_codes
     codes = integer_codes(series, field)
     if codes.isna().any():
         raise ValueError(f'{field} contains missing county FIPS values')
+    if (codes.str.startswith('-') | (codes.str.len() > 5)).any():
+        raise ValueError(f'{field} contains county FIPS outside 0..99999')
     return codes.str.zfill(5)
 
 
 def _tract_id_key(series: pd.Series) -> pd.Series:
-    """Canonical tract key: any finite nonnegative integral numeric representation zero-pads to 11 digits."""
+    """Canonical tract key: any finite nonnegative integral numeric representation (<=11 digits) zero-pads to 11."""
     from decimal import Decimal, InvalidOperation
     out = []
     for raw in series.tolist():
@@ -127,7 +129,10 @@ def _tract_id_key(series: pd.Series) -> pd.Series:
             continue
         if not dec.is_finite() or dec != int(dec) or int(dec) < 0:
             raise ValueError(f'tract_id contains invalid numeric value {raw!r}')
-        out.append(str(int(dec)).zfill(11))
+        digits = str(int(dec))
+        if len(digits) > 11:
+            raise ValueError(f'tract_id {raw!r} exceeds 11-digit tract FIPS width')
+        out.append(digits.zfill(11))
     return pd.Series(out, index=series.index, dtype='object')
 
 

@@ -175,3 +175,11 @@ def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
         ])
         with pytest.raises(ValueError, match='more than once'):
             ul.aggregate_atlas_county_exposure(atlas)
+    too_long = pd.DataFrame([
+        {'county_id': '01001', 'tract_id': '01001020100', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100, 'oxygen_deficit_mmhg': 2.0},
+        {'county_id': '01001', 'tract_id': '100102010000', 'scenario': 'distributed', 'status': 'complete',
+         'covered_population': 100, 'oxygen_deficit_mmhg': 100.0},
+    ])
+    with pytest.raises(ValueError, match='exceeds 11-digit'):
+        ul.aggregate_atlas_county_exposure(too_long)
