@@ -79,8 +79,14 @@ def _title_panel(ax: plt.Axes, letter: str, title: str, x_letter: float = -0.02)
 
 
 def _row(panel: str, series: str, record: str, item: str, quantity: str, value, unit: str = "", note: str = "") -> dict:
+    if value is None:
+        val = "NA"
+    elif isinstance(value, (float, np.floating)):
+        val = f"{float(value):.12g}"
+    else:
+        val = value
     return dict(panel=panel, series=series, record=record, item=item, quantity=quantity,
-                value="NA" if value is None else value, unit=unit, note=note)
+                value=val, unit=unit, note=note)
 
 
 def _save_and_export(fig: plt.Figure, stem: Path, rows: list[dict], panels: tuple[str, ...]) -> None:
@@ -224,8 +230,8 @@ def build_fig1() -> None:
                     if m == "A6+A7" and sk == "state_cr1_t":
                         ax_b.text(s["cov"] + 0.004, y, f"{s['cov']*100:.1f}%", fontsize=6.8,
                                   color=BLUE, fontweight="bold", va="center", ha="left")
-                    rows.append(_row("B", label, "summary", sc, "mean", f"{s['cov']:.4f}", "proportion", "empirical 95% coverage"))
-                    rows.append(_row("B", label, "interval", sc, "ci_low", f"{s['lb95']:.4f}", "proportion", "one-sided 95% Clopper-Pearson LB95"))
+                    rows.append(_row("B", label, "summary", sc, "mean", float(s['cov']), "proportion", "empirical 95% coverage"))
+                    rows.append(_row("B", label, "interval", sc, "ci_low", float(s['lb95']), "proportion", "one-sided 95% Clopper-Pearson LB95"))
                 else:
                     rows.append(_row("B", label, "summary", sc, "mean", None, "proportion", "missing"))
                     rows.append(_row("B", label, "interval", sc, "ci_low", None, "proportion", "missing"))
@@ -265,7 +271,7 @@ def build_fig1() -> None:
                     if m == "A6+A7" and sk == "state_cr1_t" and s["bias_sd"] is not None:
                         ax_c.text(s["se_sd"] + 0.014, y, f"{s['se_sd']:.3f} (|b|={s['bias_sd']:.2f})",
                                   fontsize=6.3, color=BLUE, va="center", ha="left")
-                    rows.append(_row("C", label, "summary", sc, "mean", f"{s['se_sd']:.4f}", "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
+                    rows.append(_row("C", label, "summary", sc, "mean", float(s['se_sd']), "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
                 else:
                     rows.append(_row("C", label, "summary", sc, "mean", None, "ratio", "missing"))
                 rows.append(_row("C", label, "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
@@ -326,15 +332,15 @@ def build_fig2() -> None:
             y = y_a[idx]
             if show_str and ci_st is not None:
                 ax_a.plot(ci_st, [y, y], color=arc.tint(col, 0.55), lw=1.4, zorder=2)
-                rows.append(_row("A", f"{lbl} [stratum CR1+t]", "interval", "peru_hb", "ci_low", f"{ci_st[0]:.5f}", "g/dL/mmHg", f"{peru['n_strata']}-dept CR1+t 95% CI"))
-                rows.append(_row("A", f"{lbl} [stratum CR1+t]", "interval", "peru_hb", "ci_high", f"{ci_st[1]:.5f}", "g/dL/mmHg", f"{peru['n_strata']}-dept CR1+t 95% CI"))
+                rows.append(_row("A", f"{lbl} [stratum CR1+t]", "interval", "peru_hb", "ci_low", float(ci_st[0]), "g/dL/mmHg", f"{peru['n_strata']}-dept CR1+t 95% CI"))
+                rows.append(_row("A", f"{lbl} [stratum CR1+t]", "interval", "peru_hb", "ci_high", float(ci_st[1]), "g/dL/mmHg", f"{peru['n_strata']}-dept CR1+t 95% CI"))
             ax_a.plot(ci_cl, [y, y], color=col, lw=3.0, zorder=3)
             ax_a.scatter([est], [y], color=col, marker=mk, s=36, zorder=4)
             ax_a.text(max(ci_cl[1], ci_st[1] if (show_str and ci_st) else ci_cl[1]) + 0.0025, y,
                       f"{est:+.3f}", fontsize=6.6, color=col, fontweight="bold" if idx == 0 else "normal", va="center")
-            rows.append(_row("A", lbl, "summary", "peru_hb", "effect_size", f"{est:.5f}", "g/dL/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
-            rows.append(_row("A", lbl, "interval", "peru_hb", "ci_low", f"{ci_cl[0]:.5f}", "g/dL/mmHg", "PSU cluster 95% CI"))
-            rows.append(_row("A", lbl, "interval", "peru_hb", "ci_high", f"{ci_cl[1]:.5f}", "g/dL/mmHg", "PSU cluster 95% CI"))
+            rows.append(_row("A", lbl, "summary", "peru_hb", "effect_size", float(est), "g/dL/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("A", lbl, "interval", "peru_hb", "ci_low", float(ci_cl[0]), "g/dL/mmHg", "PSU cluster 95% CI"))
+            rows.append(_row("A", lbl, "interval", "peru_hb", "ci_high", float(ci_cl[1]), "g/dL/mmHg", "PSU cluster 95% CI"))
             rows.append(_row("A", lbl, "summary", "peru_hb", "n", peru["n_targets"], "children", f"{peru['n_clusters']} PSUs, {peru['n_strata']} depts"))
         lo_a, hi_a = -0.022, 0.075
         for _, rec, _, _, show_str in items_a:
@@ -379,15 +385,15 @@ def build_fig2() -> None:
                 ci_st = None
             if show_str and ci_st is not None:
                 ax_b.plot(ci_st, [y, y], color=arc.tint(col, 0.55), lw=1.4, zorder=2)
-                rows.append(_row("B", f"{lbl} [stratum CR1+t]", "interval", "birthweight", "ci_low", f"{ci_st[0]:.4f}", "g/mmHg", "stratum CR1+t 95% CI"))
-                rows.append(_row("B", f"{lbl} [stratum CR1+t]", "interval", "birthweight", "ci_high", f"{ci_st[1]:.4f}", "g/mmHg", "stratum CR1+t 95% CI"))
+                rows.append(_row("B", f"{lbl} [stratum CR1+t]", "interval", "birthweight", "ci_low", float(ci_st[0]), "g/mmHg", "stratum CR1+t 95% CI"))
+                rows.append(_row("B", f"{lbl} [stratum CR1+t]", "interval", "birthweight", "ci_high", float(ci_st[1]), "g/mmHg", "stratum CR1+t 95% CI"))
             ax_b.plot(ci_cl, [y, y], color=col, lw=2.8, zorder=3)
             ax_b.scatter([est], [y], color=col, marker=mk, s=32, zorder=4)
             ax_b.text(-7.85, y, f"{est:+.2f}", fontsize=6.4, color=col, ha="left", va="center",
                       fontweight="bold" if idx in (0, 4) else "normal")
-            rows.append(_row("B", lbl, "summary", "birthweight", "effect_size", f"{est:.4f}", "g/mmHg", kind))
-            rows.append(_row("B", lbl, "interval", "birthweight", "ci_low", f"{ci_cl[0]:.4f}", "g/mmHg", "cluster 95% CI"))
-            rows.append(_row("B", lbl, "interval", "birthweight", "ci_high", f"{ci_cl[1]:.4f}", "g/mmHg", "cluster 95% CI"))
+            rows.append(_row("B", lbl, "summary", "birthweight", "effect_size", float(est), "g/mmHg", kind))
+            rows.append(_row("B", lbl, "interval", "birthweight", "ci_low", float(ci_cl[0]), "g/mmHg", "cluster 95% CI"))
+            rows.append(_row("B", lbl, "interval", "birthweight", "ci_high", float(ci_cl[1]), "g/mmHg", "cluster 95% CI"))
             rows.append(_row("B", lbl, "summary", "birthweight", "n", n_t, "births", "target births"))
         lo_b, hi_b = -8.1, 8.6
         for _, rec, kind, _, _, _, show_str in items_b:
@@ -429,9 +435,9 @@ def build_fig2() -> None:
             ax_c.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_c.text(ci_cl[1] + 0.010, y, f"{est:+.3f} pp", fontsize=6.6, color=col, va="center",
                       fontweight="bold" if idx in (0, 5) else "normal")
-            rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "effect_size", f"{est:.5f}", "pp/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
-            rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_low", f"{ci_cl[0]:.5f}", "pp/mmHg", "cluster 95% CI"))
-            rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_high", f"{ci_cl[1]:.5f}", "pp/mmHg", "cluster 95% CI"))
+            rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "effect_size", float(est), "pp/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_low", float(ci_cl[0]), "pp/mmHg", "cluster 95% CI"))
+            rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_high", float(ci_cl[1]), "pp/mmHg", "cluster 95% CI"))
             rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "n", n_t, "births", "target births"))
         lo_c, hi_c = -0.18, 0.25
         for _, rec, *_ in items_c:
@@ -498,15 +504,15 @@ def build_fig3() -> None:
                     ax_a.scatter([clip_lo_3a], [y], color=arc.tint(col, 0.35), marker="<", s=16, zorder=3)
                 if ci_st[1] > clip_hi_3a:
                     ax_a.scatter([clip_hi_3a], [y], color=arc.tint(col, 0.35), marker=">", s=16, zorder=3)
-                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_low", f"{ci_st[0]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
-                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_high", f"{ci_st[1]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
+                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_low", float(ci_st[0]), "cases/100k/mmHg", "state CR1+t 95% CI"))
+                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_high", float(ci_st[1]), "cases/100k/mmHg", "state CR1+t 95% CI"))
             ax_a.plot(ci_100, [y, y], color=col, lw=3.0, zorder=3)
             ax_a.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_a.text(label_x_3a, y, f"{est:+.2f}", fontsize=6.6, color=col, va="center", ha="left",
                       fontweight="bold" if idx in (0, 8, 9) else "normal")
-            rows.append(_row("A", lbl, "summary", sp, "effect_size", f"{est:.4f}", "cases/100k/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
-            rows.append(_row("A", lbl, "interval", sp, "ci_low", f"{ci_100[0]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
-            rows.append(_row("A", lbl, "interval", sp, "ci_high", f"{ci_100[1]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("A", lbl, "summary", sp, "effect_size", float(est), "cases/100k/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("A", lbl, "interval", sp, "ci_low", float(ci_100[0]), "cases/100k/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("A", lbl, "interval", sp, "ci_high", float(ci_100[1]), "cases/100k/mmHg", "100 km Conley 95% CI"))
             rows.append(_row("A", lbl, "summary", sp, "n", r["n_targets"], "counties", f"n_states={r['results'][P_LBL]['loo_state']['n_groups']}"))
         ax_a.set_yticks(y_a)
         ax_a.set_yticklabels([x[1] for x in specs_a], fontsize=7.0)
@@ -539,11 +545,11 @@ def build_fig3() -> None:
                       color=arc.tint(INK, 0.35), lw=1.6, zorder=3)
             ax_b.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_b.text(0.06, y, f"{est:+.2f}", fontsize=6.6, color=col, va="center", ha="left")
-            rows.append(_row("B", lbl, "summary", sp, "effect_size", f"{est:.4f}", "cases/100k/mmHg", "one-step EIF"))
-            rows.append(_row("B", lbl, "interval", sp, "ci_low", f"{ci_100[0]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
-            rows.append(_row("B", lbl, "interval", sp, "ci_high", f"{ci_100[1]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
-            rows.append(_row("B", f"{lbl} [LOO range]", "interval", sp, "ci_low", f"{loo['min_loo_per_mmhg']:.4f}", "cases/100k/mmHg", f"min LOO ({loo['min_group']})"))
-            rows.append(_row("B", f"{lbl} [LOO range]", "interval", sp, "ci_high", f"{loo['max_loo_per_mmhg']:.4f}", "cases/100k/mmHg", f"max LOO ({loo['max_group']})"))
+            rows.append(_row("B", lbl, "summary", sp, "effect_size", float(est), "cases/100k/mmHg", "one-step EIF"))
+            rows.append(_row("B", lbl, "interval", sp, "ci_low", float(ci_100[0]), "cases/100k/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("B", lbl, "interval", sp, "ci_high", float(ci_100[1]), "cases/100k/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("B", f"{lbl} [LOO range]", "interval", sp, "ci_low", float(loo['min_loo_per_mmhg']), "cases/100k/mmHg", f"min LOO ({loo['min_group']})"))
+            rows.append(_row("B", f"{lbl} [LOO range]", "interval", sp, "ci_high", float(loo['max_loo_per_mmhg']), "cases/100k/mmHg", f"max LOO ({loo['max_group']})"))
             rows.append(_row("B", lbl, "summary", sp, "n", r["n_targets"], "counties", "target counties"))
         # Permuted-A null on d5_c3 (high-G_eff null check)
         r_null = by_name["lung_within_state_d5_c3"]["results"][N_LBL]["one_step"]
@@ -627,12 +633,12 @@ def build_fig4() -> None:
             ax_a.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_a.text(ci_outer[1] + 0.004, y, f"{est:+.4f}", fontsize=6.4, color=col, va="center",
                       fontweight="bold" if idx in (0, 1) else "normal")
-            rows.append(_row("A", lbl, "summary", "usaleep", "effect_size", f"{est:.5f}", "y/mmHg", kind))
+            rows.append(_row("A", lbl, "summary", "usaleep", "effect_size", float(est), "y/mmHg", kind))
             inner_note = "100 km Conley 95% CI" if kind == "1step" else "county cluster 95% CI"
-            rows.append(_row("A", f"{lbl} [inner CI]", "interval", "usaleep", "ci_low", f"{ci_inner[0]:.5f}", "y/mmHg", inner_note))
-            rows.append(_row("A", f"{lbl} [inner CI]", "interval", "usaleep", "ci_high", f"{ci_inner[1]:.5f}", "y/mmHg", inner_note))
-            rows.append(_row("A", lbl, "interval", "usaleep", "ci_low", f"{ci_outer[0]:.5f}", "y/mmHg", "state_cr1_t 95% CI"))
-            rows.append(_row("A", lbl, "interval", "usaleep", "ci_high", f"{ci_outer[1]:.5f}", "y/mmHg", "state_cr1_t 95% CI"))
+            rows.append(_row("A", f"{lbl} [inner CI]", "interval", "usaleep", "ci_low", float(ci_inner[0]), "y/mmHg", inner_note))
+            rows.append(_row("A", f"{lbl} [inner CI]", "interval", "usaleep", "ci_high", float(ci_inner[1]), "y/mmHg", inner_note))
+            rows.append(_row("A", lbl, "interval", "usaleep", "ci_low", float(ci_outer[0]), "y/mmHg", "state_cr1_t 95% CI"))
+            rows.append(_row("A", lbl, "interval", "usaleep", "ci_high", float(ci_outer[1]), "y/mmHg", "state_cr1_t 95% CI"))
             rows.append(_row("A", lbl, "summary", "usaleep", "n", n_t, "tracts", "target tracts"))
         lo_4a, hi_4a = -0.025, 0.142
         for _, rec, kind, *_ in items_a:
@@ -662,11 +668,11 @@ def build_fig4() -> None:
             ax_b.scatter([sg], [y], color=col, s=36, zorder=3)
             ax_b.text(sg + 0.4, y, f"{sg:.1f}%", fontsize=6.6, color=col, va="center",
                       fontweight="bold" if idx < 3 else "normal")
-            rows.append(_row("B", "county_share", "summary", lbl, "effect_size", f"{sg:.3f}", "percent",
+            rows.append(_row("B", "county_share", "summary", lbl, "effect_size", float(sg), "percent",
                              f"FIPS={g}, loo={item['loo_per_mmhg']:+.4f}"))
         rows.append(_row("B", "county_share", "summary", "all_counties", "n",
                          u_prim["one_step"]["inference"]["n_counties"], "counties", f"G_eff={g_eff_c:.2f}"))
-        rows.append(_row("B", "county_share", "annotation", "top3_variance_share", "annotation", f"{top3_pct:.2f}", "percent", "sum of top 3 county variance shares"))
+        rows.append(_row("B", "county_share", "annotation", "top3_variance_share", "annotation", float(top3_pct), "percent", "sum of top 3 county variance shares"))
         max_sg_c = (top_c[0]["s_g"] * 100.0) if top_c else 0.0
         ax_b.set_yticks(y_b)
         ax_b.set_yticklabels([COUNTY_NAMES.get(x["group"], f"FIPS {x['group']}") for x in top_c], fontsize=6.8)
@@ -698,7 +704,7 @@ def build_fig4() -> None:
             ax_c.plot([full_u, loo_v], [y, y], color=arc.tint(BLUE, 0.45), lw=2.0, zorder=2)
             ax_c.scatter([loo_v], [y], color=BLUE, s=34, zorder=3)
             ax_c.text(xmax_c + 0.005, y, f"{loo_v:+.4f} ({sg:.0f}%)", fontsize=6.3, color=INK, va="center", ha="left")
-            rows.append(_row("C", "loo_state", "summary", f"drop_{abbr}", "effect_size", f"{loo_v:.5f}", "y/mmHg",
+            rows.append(_row("C", "loo_state", "summary", f"drop_{abbr}", "effect_size", float(loo_v), "y/mmHg",
                              f"s_g={sg:.2f}%"))
         rows.append(_row("C", "loo_state", "summary", "all_states", "n",
                          n_states_u, "states", f"full={full_u:+.5f}, RV_q1={rv_q1_u:.4f}, {flip_txt}"))
