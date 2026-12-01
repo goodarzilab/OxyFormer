@@ -1,24 +1,30 @@
 panel	series	record	item	quantity	value	unit	note
+A	A6+A7 (eq-cluster) [stratum CR1+t]	interval	peru_hb	ci_low	0.01168	g/dL/mmHg	25-dept CR1+t 95% CI
+A	A6+A7 (eq-cluster) [stratum CR1+t]	interval	peru_hb	ci_high	0.05342	g/dL/mmHg	25-dept CR1+t 95% CI
 A	A6+A7 (eq-cluster)	summary	peru_hb	effect_size	0.03255	g/dL/mmHg	G_eff=30.1
-A	A6+A7 (eq-cluster)	interval	peru_hb	ci_low	0.02164	g/dL/mmHg	cluster 95% CI
-A	A6+A7 (eq-cluster)	interval	peru_hb	ci_high	0.04345	g/dL/mmHg	cluster 95% CI
+A	A6+A7 (eq-cluster)	interval	peru_hb	ci_low	0.02164	g/dL/mmHg	PSU cluster 95% CI
+A	A6+A7 (eq-cluster)	interval	peru_hb	ci_high	0.04345	g/dL/mmHg	PSU cluster 95% CI
 A	A6+A7 (eq-cluster)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
 A	A6+GBM (eq-cluster)	summary	peru_hb	effect_size	0.03154	g/dL/mmHg	G_eff=14.8
-A	A6+GBM (eq-cluster)	interval	peru_hb	ci_low	0.01606	g/dL/mmHg	cluster 95% CI
-A	A6+GBM (eq-cluster)	interval	peru_hb	ci_high	0.04703	g/dL/mmHg	cluster 95% CI
+A	A6+GBM (eq-cluster)	interval	peru_hb	ci_low	0.01606	g/dL/mmHg	PSU cluster 95% CI
+A	A6+GBM (eq-cluster)	interval	peru_hb	ci_high	0.04703	g/dL/mmHg	PSU cluster 95% CI
 A	A6+GBM (eq-cluster)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
+A	A6+A7 (eq-child) [stratum CR1+t]	interval	peru_hb	ci_low	0.00990	g/dL/mmHg	25-dept CR1+t 95% CI
+A	A6+A7 (eq-child) [stratum CR1+t]	interval	peru_hb	ci_high	0.05710	g/dL/mmHg	25-dept CR1+t 95% CI
 A	A6+A7 (eq-child)	summary	peru_hb	effect_size	0.03350	g/dL/mmHg	G_eff=13.1
-A	A6+A7 (eq-child)	interval	peru_hb	ci_low	0.01990	g/dL/mmHg	cluster 95% CI
-A	A6+A7 (eq-child)	interval	peru_hb	ci_high	0.04710	g/dL/mmHg	cluster 95% CI
+A	A6+A7 (eq-child)	interval	peru_hb	ci_low	0.01990	g/dL/mmHg	PSU cluster 95% CI
+A	A6+A7 (eq-child)	interval	peru_hb	ci_high	0.04710	g/dL/mmHg	PSU cluster 95% CI
 A	A6+A7 (eq-child)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
 A	A6+A7 (survey HV005)	summary	peru_hb	effect_size	0.03017	g/dL/mmHg	G_eff=3.6
-A	A6+A7 (survey HV005)	interval	peru_hb	ci_low	0.01472	g/dL/mmHg	cluster 95% CI
-A	A6+A7 (survey HV005)	interval	peru_hb	ci_high	0.04562	g/dL/mmHg	cluster 95% CI
+A	A6+A7 (survey HV005)	interval	peru_hb	ci_low	0.01472	g/dL/mmHg	PSU cluster 95% CI
+A	A6+A7 (survey HV005)	interval	peru_hb	ci_high	0.04562	g/dL/mmHg	PSU cluster 95% CI
 A	A6+A7 (survey HV005)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
 A	NULL permuted-A	summary	peru_hb	effect_size	-0.00057	g/dL/mmHg	G_eff=22.3
-A	NULL permuted-A	interval	peru_hb	ci_low	-0.01154	g/dL/mmHg	cluster 95% CI
-A	NULL permuted-A	interval	peru_hb	ci_high	0.01039	g/dL/mmHg	cluster 95% CI
+A	NULL permuted-A	interval	peru_hb	ci_low	-0.01154	g/dL/mmHg	PSU cluster 95% CI
+A	NULL permuted-A	interval	peru_hb	ci_high	0.01039	g/dL/mmHg	PSU cluster 95% CI
 A	NULL permuted-A	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
+B	Colombia A6+A7 (1-step) [stratum CR1+t]	interval	birthweight	ci_low	-5.8065	g/mmHg	stratum CR1+t 95% CI
+B	Colombia A6+A7 (1-step) [stratum CR1+t]	interval	birthweight	ci_high	-2.9791	g/mmHg	stratum CR1+t 95% CI
 B	Colombia A6+A7 (1-step)	summary	birthweight	effect_size	-4.3928	g/mmHg	1step
 B	Colombia A6+A7 (1-step)	interval	birthweight	ci_low	-5.2760	g/mmHg	cluster 95% CI
 B	Colombia A6+A7 (1-step)	interval	birthweight	ci_high	-3.5096	g/mmHg	cluster 95% CI
@@ -27,6 +33,8 @@ B	Colombia A6+A7 (CV-TMLE)	summary	birthweight	effect_size	-4.1454	g/mmHg	tmle
 B	Colombia A6+A7 (CV-TMLE)	interval	birthweight	ci_low	-5.0635	g/mmHg	cluster 95% CI
 B	Colombia A6+A7 (CV-TMLE)	interval	birthweight	ci_high	-3.2272	g/mmHg	cluster 95% CI
 B	Colombia A6+A7 (CV-TMLE)	summary	birthweight	n	128839	births	target births
+B	Colombia A6+GBM [stratum CR1+t]	interval	birthweight	ci_low	-6.0164	g/mmHg	stratum CR1+t 95% CI
+B	Colombia A6+GBM [stratum CR1+t]	interval	birthweight	ci_high	-1.5315	g/mmHg	stratum CR1+t 95% CI
 B	Colombia A6+GBM	summary	birthweight	effect_size	-3.7739	g/mmHg	1step
 B	Colombia A6+GBM	interval	birthweight	ci_low	-4.8004	g/mmHg	cluster 95% CI
 B	Colombia A6+GBM	interval	birthweight	ci_high	-2.7475	g/mmHg	cluster 95% CI

@@ -2,62 +2,94 @@ panel	series	record	item	quantity	value	unit	note
 A	Lung: within-state d2 c2 (primary)	summary	lung_within_state_d2_c2	effect_size	-0.6620	cases/100k/mmHg	G_eff=35.9
 A	Lung: within-state d2 c2 (primary)	interval	lung_within_state_d2_c2	ci_low	-1.2841	cases/100k/mmHg	100 km Conley 95% CI
 A	Lung: within-state d2 c2 (primary)	interval	lung_within_state_d2_c2	ci_high	-0.0398	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d2 c2 (primary)	summary	lung_within_state_d2_c2	n	1221	counties	state_cr1_t=[-1.75,+0.43]
+A	Lung: within-state d2 c2 (primary) [state CR1+t]	interval	lung_within_state_d2_c2	ci_low	-1.7528	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: within-state d2 c2 (primary) [state CR1+t]	interval	lung_within_state_d2_c2	ci_high	0.4289	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: within-state d2 c2 (primary)	summary	lung_within_state_d2_c2	n	1221	counties	n_states=35
 A	Lung: within-state d5 c3	summary	lung_within_state_d5_c3	effect_size	-0.6364	cases/100k/mmHg	G_eff=63.1
 A	Lung: within-state d5 c3	interval	lung_within_state_d5_c3	ci_low	-0.9572	cases/100k/mmHg	100 km Conley 95% CI
 A	Lung: within-state d5 c3	interval	lung_within_state_d5_c3	ci_high	-0.3155	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d5 c3	summary	lung_within_state_d5_c3	n	1216	counties	state_cr1_t=[-1.52,+0.24]
+A	Lung: within-state d5 c3 [state CR1+t]	interval	lung_within_state_d5_c3	ci_low	-1.5158	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: within-state d5 c3 [state CR1+t]	interval	lung_within_state_d5_c3	ci_high	0.2431	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: within-state d5 c3	summary	lung_within_state_d5_c3	n	1216	counties	n_states=34
 A	Lung: national no-FE d5 c3	summary	lung_national_no_fe_d5_c3	effect_size	-0.8277	cases/100k/mmHg	G_eff=18.7
 A	Lung: national no-FE d5 c3	interval	lung_national_no_fe_d5_c3	ci_low	-0.9963	cases/100k/mmHg	100 km Conley 95% CI
 A	Lung: national no-FE d5 c3	interval	lung_national_no_fe_d5_c3	ci_high	-0.6592	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: national no-FE d5 c3	summary	lung_national_no_fe_d5_c3	n	2054	counties	state_cr1_t=[-1.26,-0.39]
+A	Lung: national no-FE d5 c3 [state CR1+t]	interval	lung_national_no_fe_d5_c3	ci_low	-1.2607	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: national no-FE d5 c3 [state CR1+t]	interval	lung_national_no_fe_d5_c3	ci_high	-0.3948	cases/100k/mmHg	state CR1+t 95% CI
+A	Lung: national no-FE d5 c3	summary	lung_national_no_fe_d5_c3	n	2054	counties	n_states=46
 A	Male lung (within-state d2 c2)	summary	male_lung_within_state_d2_c2	effect_size	-1.4473	cases/100k/mmHg	G_eff=20.9
 A	Male lung (within-state d2 c2)	interval	male_lung_within_state_d2_c2	ci_low	-2.5076	cases/100k/mmHg	100 km Conley 95% CI
 A	Male lung (within-state d2 c2)	interval	male_lung_within_state_d2_c2	ci_high	-0.3870	cases/100k/mmHg	100 km Conley 95% CI
-A	Male lung (within-state d2 c2)	summary	male_lung_within_state_d2_c2	n	1177	counties	state_cr1_t=[-3.41,+0.52]
+A	Male lung (within-state d2 c2) [state CR1+t]	interval	male_lung_within_state_d2_c2	ci_low	-3.4103	cases/100k/mmHg	state CR1+t 95% CI
+A	Male lung (within-state d2 c2) [state CR1+t]	interval	male_lung_within_state_d2_c2	ci_high	0.5157	cases/100k/mmHg	state CR1+t 95% CI
+A	Male lung (within-state d2 c2)	summary	male_lung_within_state_d2_c2	n	1177	counties	n_states=33
 A	Female lung (within-state d2 c2)	summary	female_lung_within_state_d2_c2	effect_size	-0.4674	cases/100k/mmHg	G_eff=13.5
 A	Female lung (within-state d2 c2)	interval	female_lung_within_state_d2_c2	ci_low	-1.2367	cases/100k/mmHg	100 km Conley 95% CI
 A	Female lung (within-state d2 c2)	interval	female_lung_within_state_d2_c2	ci_high	0.3019	cases/100k/mmHg	100 km Conley 95% CI
-A	Female lung (within-state d2 c2)	summary	female_lung_within_state_d2_c2	n	1101	counties	state_cr1_t=[-1.61,+0.68]
+A	Female lung (within-state d2 c2) [state CR1+t]	interval	female_lung_within_state_d2_c2	ci_low	-1.6100	cases/100k/mmHg	state CR1+t 95% CI
+A	Female lung (within-state d2 c2) [state CR1+t]	interval	female_lung_within_state_d2_c2	ci_high	0.6752	cases/100k/mmHg	state CR1+t 95% CI
+A	Female lung (within-state d2 c2)	summary	female_lung_within_state_d2_c2	n	1101	counties	n_states=31
 A	Neg. control: breast cancer	summary	breast_negctrl_d2_c2	effect_size	0.3007	cases/100k/mmHg	G_eff=40.5
 A	Neg. control: breast cancer	interval	breast_negctrl_d2_c2	ci_low	-0.5165	cases/100k/mmHg	100 km Conley 95% CI
 A	Neg. control: breast cancer	interval	breast_negctrl_d2_c2	ci_high	1.1179	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: breast cancer	summary	breast_negctrl_d2_c2	n	1201	counties	state_cr1_t=[-0.59,+1.19]
+A	Neg. control: breast cancer [state CR1+t]	interval	breast_negctrl_d2_c2	ci_low	-0.5865	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: breast cancer [state CR1+t]	interval	breast_negctrl_d2_c2	ci_high	1.1879	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: breast cancer	summary	breast_negctrl_d2_c2	n	1201	counties	n_states=35
 A	Neg. control: prostate cancer	summary	prostate_negctrl_d2_c2	effect_size	0.8830	cases/100k/mmHg	G_eff=7.3
 A	Neg. control: prostate cancer	interval	prostate_negctrl_d2_c2	ci_low	-0.9053	cases/100k/mmHg	100 km Conley 95% CI
 A	Neg. control: prostate cancer	interval	prostate_negctrl_d2_c2	ci_high	2.6713	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: prostate cancer	summary	prostate_negctrl_d2_c2	n	1237	counties	state_cr1_t=[-8.18,+9.95]
+A	Neg. control: prostate cancer [state CR1+t]	interval	prostate_negctrl_d2_c2	ci_low	-8.1802	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: prostate cancer [state CR1+t]	interval	prostate_negctrl_d2_c2	ci_high	9.9461	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: prostate cancer	summary	prostate_negctrl_d2_c2	n	1237	counties	n_states=35
 A	Neg. control: colorectal cancer	summary	colorectal_negctrl_d2_c2	effect_size	-0.2410	cases/100k/mmHg	G_eff=56.7
 A	Neg. control: colorectal cancer	interval	colorectal_negctrl_d2_c2	ci_low	-0.6597	cases/100k/mmHg	100 km Conley 95% CI
 A	Neg. control: colorectal cancer	interval	colorectal_negctrl_d2_c2	ci_high	0.1776	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: colorectal cancer	summary	colorectal_negctrl_d2_c2	n	1188	counties	state_cr1_t=[-0.78,+0.30]
+A	Neg. control: colorectal cancer [state CR1+t]	interval	colorectal_negctrl_d2_c2	ci_low	-0.7819	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: colorectal cancer [state CR1+t]	interval	colorectal_negctrl_d2_c2	ci_high	0.2998	cases/100k/mmHg	state CR1+t 95% CI
+A	Neg. control: colorectal cancer	summary	colorectal_negctrl_d2_c2	n	1188	counties	n_states=34
 A	Pos. control: melanoma (no UV)	summary	melanoma_posctrl_no_uv_d2_c2	effect_size	0.5754	cases/100k/mmHg	G_eff=31.9
 A	Pos. control: melanoma (no UV)	interval	melanoma_posctrl_no_uv_d2_c2	ci_low	0.2130	cases/100k/mmHg	100 km Conley 95% CI
 A	Pos. control: melanoma (no UV)	interval	melanoma_posctrl_no_uv_d2_c2	ci_high	0.9379	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (no UV)	summary	melanoma_posctrl_no_uv_d2_c2	n	811	counties	state_cr1_t=[-0.67,+1.83]
+A	Pos. control: melanoma (no UV) [state CR1+t]	interval	melanoma_posctrl_no_uv_d2_c2	ci_low	-0.6743	cases/100k/mmHg	state CR1+t 95% CI
+A	Pos. control: melanoma (no UV) [state CR1+t]	interval	melanoma_posctrl_no_uv_d2_c2	ci_high	1.8252	cases/100k/mmHg	state CR1+t 95% CI
+A	Pos. control: melanoma (no UV)	summary	melanoma_posctrl_no_uv_d2_c2	n	811	counties	n_states=31
 A	Pos. control: melanoma (+UV)	summary	melanoma_posctrl_with_uv_d2_c2	effect_size	0.2026	cases/100k/mmHg	G_eff=32.2
 A	Pos. control: melanoma (+UV)	interval	melanoma_posctrl_with_uv_d2_c2	ci_low	-0.1314	cases/100k/mmHg	100 km Conley 95% CI
 A	Pos. control: melanoma (+UV)	interval	melanoma_posctrl_with_uv_d2_c2	ci_high	0.5366	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (+UV)	summary	melanoma_posctrl_with_uv_d2_c2	n	811	counties	state_cr1_t=[-0.25,+0.65]
-B	Primary (all 22 covs)	summary	lung_within_state_d2_c2	effect_size	-0.6620	cases/100k/mmHg	LOO=[-0.859,-0.469]
+A	Pos. control: melanoma (+UV) [state CR1+t]	interval	melanoma_posctrl_with_uv_d2_c2	ci_low	-0.2462	cases/100k/mmHg	state CR1+t 95% CI
+A	Pos. control: melanoma (+UV) [state CR1+t]	interval	melanoma_posctrl_with_uv_d2_c2	ci_high	0.6515	cases/100k/mmHg	state CR1+t 95% CI
+A	Pos. control: melanoma (+UV)	summary	melanoma_posctrl_with_uv_d2_c2	n	811	counties	n_states=31
+B	Primary (all 22 covs)	summary	lung_within_state_d2_c2	effect_size	-0.6620	cases/100k/mmHg	one-step EIF
 B	Primary (all 22 covs)	interval	lung_within_state_d2_c2	ci_low	-1.2841	cases/100k/mmHg	100 km Conley 95% CI
 B	Primary (all 22 covs)	interval	lung_within_state_d2_c2	ci_high	-0.0398	cases/100k/mmHg	100 km Conley 95% CI
+B	Primary (all 22 covs) [LOO range]	interval	lung_within_state_d2_c2	ci_low	-0.8590	cases/100k/mmHg	min LOO (48)
+B	Primary (all 22 covs) [LOO range]	interval	lung_within_state_d2_c2	ci_high	-0.4690	cases/100k/mmHg	max LOO (05)
 B	Primary (all 22 covs)	summary	lung_within_state_d2_c2	n	1221	counties	target counties
-B	+4 lifestyle covs	summary	lung_d2_plus_lifestyle	effect_size	-1.2096	cases/100k/mmHg	LOO=[-1.342,-0.987]
+B	+4 lifestyle covs	summary	lung_d2_plus_lifestyle	effect_size	-1.2096	cases/100k/mmHg	one-step EIF
 B	+4 lifestyle covs	interval	lung_d2_plus_lifestyle	ci_low	-2.0789	cases/100k/mmHg	100 km Conley 95% CI
 B	+4 lifestyle covs	interval	lung_d2_plus_lifestyle	ci_high	-0.3404	cases/100k/mmHg	100 km Conley 95% CI
+B	+4 lifestyle covs [LOO range]	interval	lung_d2_plus_lifestyle	ci_low	-1.3422	cases/100k/mmHg	min LOO (31)
+B	+4 lifestyle covs [LOO range]	interval	lung_d2_plus_lifestyle	ci_high	-0.9867	cases/100k/mmHg	max LOO (05)
 B	+4 lifestyle covs	summary	lung_d2_plus_lifestyle	n	1102	counties	target counties
-B	Drop smoking block	summary	lung_d2_drop_smoking	effect_size	-0.8642	cases/100k/mmHg	LOO=[-1.087,-0.697]
+B	Drop smoking block	summary	lung_d2_drop_smoking	effect_size	-0.8642	cases/100k/mmHg	one-step EIF
 B	Drop smoking block	interval	lung_d2_drop_smoking	ci_low	-1.4850	cases/100k/mmHg	100 km Conley 95% CI
 B	Drop smoking block	interval	lung_d2_drop_smoking	ci_high	-0.2434	cases/100k/mmHg	100 km Conley 95% CI
+B	Drop smoking block [LOO range]	interval	lung_d2_drop_smoking	ci_low	-1.0868	cases/100k/mmHg	min LOO (48)
+B	Drop smoking block [LOO range]	interval	lung_d2_drop_smoking	ci_high	-0.6967	cases/100k/mmHg	max LOO (05)
 B	Drop smoking block	summary	lung_d2_drop_smoking	n	1230	counties	target counties
-B	Drop demo/SES block	summary	lung_d2_drop_demo_ses	effect_size	-0.8876	cases/100k/mmHg	LOO=[-1.120,-0.734]
+B	Drop demo/SES block	summary	lung_d2_drop_demo_ses	effect_size	-0.8876	cases/100k/mmHg	one-step EIF
 B	Drop demo/SES block	interval	lung_d2_drop_demo_ses	ci_low	-1.4869	cases/100k/mmHg	100 km Conley 95% CI
 B	Drop demo/SES block	interval	lung_d2_drop_demo_ses	ci_high	-0.2882	cases/100k/mmHg	100 km Conley 95% CI
+B	Drop demo/SES block [LOO range]	interval	lung_d2_drop_demo_ses	ci_low	-1.1201	cases/100k/mmHg	min LOO (55)
+B	Drop demo/SES block [LOO range]	interval	lung_d2_drop_demo_ses	ci_high	-0.7343	cases/100k/mmHg	max LOO (13)
 B	Drop demo/SES block	summary	lung_d2_drop_demo_ses	n	1713	counties	target counties
-B	Drop environment block	summary	lung_d2_drop_env	effect_size	-1.1922	cases/100k/mmHg	LOO=[-1.318,-1.016]
+B	Drop environment block	summary	lung_d2_drop_env	effect_size	-1.1922	cases/100k/mmHg	one-step EIF
 B	Drop environment block	interval	lung_d2_drop_env	ci_low	-1.8862	cases/100k/mmHg	100 km Conley 95% CI
 B	Drop environment block	interval	lung_d2_drop_env	ci_high	-0.4983	cases/100k/mmHg	100 km Conley 95% CI
+B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_low	-1.3178	cases/100k/mmHg	min LOO (48)
+B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_high	-1.0158	cases/100k/mmHg	max LOO (47)
 B	Drop environment block	summary	lung_d2_drop_env	n	1399	counties	target counties
 B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	effect_size	0.3126	cases/100k/mmHg	within-state permuted-A null
+B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_low	-0.1907	cases/100k/mmHg	100 km Conley 95% CI
+B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_high	0.8160	cases/100k/mmHg	100 km Conley 95% CI
 B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	n	1216	counties	target counties
