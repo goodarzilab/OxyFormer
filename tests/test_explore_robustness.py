@@ -242,6 +242,21 @@ def test_loo_group_influence_never_subtracts_a_rounded_beta():
     assert np.isfinite(huge['g_eff']) and 1.0 <= huge['g_eff'] <= 3.0
 
 
+def test_loo_extreme_exponents_keep_groups_active_and_sums_finite():
+    """Review counterexamples: weights [1e200, 1e-150] underflowed b's weight; scores [1e308, 1e308] overflowed."""
+    res = rb.leave_one_group_out_audit([2.0, 3.0], ['a', 'b'], delivered_shift=1.0, weights=[1e200, 1e-150], top_k=2)
+    assert res['n_groups'] == 2 and res['n_undefined_loo'] == 0
+    assert {e['group']: e['loo_per_mmhg'] for e in res['top_influential']} == {'a': 3.0, 'b': 2.0}
+    assert sorted(e['s_g'] for e in res['top_influential']) == pytest.approx([0.5, 0.5], rel=1e-12)
+    assert res['g_eff'] == pytest.approx(2.0, rel=1e-12)
+    assert res['full_per_mmhg'] == 2.0                                     # (2e200 + 3e-150) / (1e200 + 1e-150)
+    big = rb.leave_one_group_out_audit([1e308, 1e308], ['a', 'b'], delivered_shift=1.0)
+    assert big['full_per_mmhg'] == 1e308 and big['min_loo_per_mmhg'] == big['max_loo_per_mmhg'] == 1e308
+    json.dumps(big, allow_nan=False)
+    assert rb._all_but_one_max(np.asarray([3.0, -np.inf, 7.0, 7.0])).tolist() == [7.0, 7.0, 7.0, 7.0]
+    assert rb._all_but_one_max(np.asarray([3.0, 9.0, 1.0])).tolist() == [9.0, 3.0, 9.0]
+
+
 # ---------------------------------------------------------------------------
 # unmeasured_confounding_bounds
 # ---------------------------------------------------------------------------
@@ -330,6 +345,20 @@ def test_confounding_bounds_stay_finite_for_huge_partial_f():
     assert rb._robustness_value(1e-300) == pytest.approx(1e-300, rel=1e-12)      # rv ~ f for small f
     assert rb._extreme_rv(3.0, 0.5) == pytest.approx((9.0 - 0.25) / 10.0, rel=1e-14)
     assert rb._extreme_rv(0.8, 0.5) == pytest.approx((0.64 - 0.25) / 1.64, rel=1e-14)
+
+
+def test_standardised_effect_has_no_intermediate_overflow():
+    """Review counterexample: |estimate| * shift = 1e400 overflowed before dividing by the SD."""
+    res = rb.unmeasured_confounding_bounds(1e200, 1, df=10, outcome_residual_sd=1e200, delivered_shift_mmhg=1e200)
+    json.dumps(res, allow_nan=False)
+    ev = res['approximate_continuous_e_value']
+    assert ev['d_point'] == 1e200 and ev['e_value_point'] is None and ev['e_value_overflowed'] is True
+    assert ev['log_e_value_point'] == pytest.approx(0.91 * 1e200, rel=1e-15) and np.isfinite(ev['log_e_value_ci'])
+    tiny = rb.unmeasured_confounding_bounds(1e-200, 1e-201, df=10, outcome_residual_sd=1e200,
+                                            delivered_shift_mmhg=1e300)['approximate_continuous_e_value']
+    assert tiny['d_point'] == pytest.approx(1e-100, rel=1e-15)          # 1e-200 / 1e200 would underflow first
+    with pytest.raises(ContractError, match='standardised effect overflows'):
+        rb.unmeasured_confounding_bounds(1e300, 1, df=10, outcome_residual_sd=1e-10, delivered_shift_mmhg=1e10)
 
 
 def test_bounds_from_inference_prefers_cr1_then_falls_back():

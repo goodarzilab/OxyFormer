@@ -26,6 +26,7 @@ within-state SE convention), which gives the same point estimates.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from fractions import Fraction
 import math
 from typing import Any, Literal
 
@@ -106,6 +107,24 @@ def _all_but_one(totals: np.ndarray) -> np.ndarray:
     prefix = np.concatenate([zero, np.cumsum(totals)[:-1]])
     suffix = np.concatenate([np.cumsum(totals[::-1])[::-1][1:], zero])
     return prefix + suffix
+
+
+def _all_but_one_max(values: np.ndarray) -> np.ndarray:
+    """``max_{h != g} values_h`` for every ``g`` from prefix and suffix maxima (``-inf`` when empty)."""
+    edge = np.full(1, -np.inf)
+    prefix = np.concatenate([edge, np.maximum.accumulate(values)[:-1]])
+    suffix = np.concatenate([np.maximum.accumulate(values[::-1])[::-1][1:], edge])
+    return np.maximum(prefix, suffix)
+
+
+def _shares_from_log(log_abs_u: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """:func:`_shares` from ``log |U_g|`` (``-inf`` for zero), so ``U`` never needs to be representable."""
+    top = float(np.max(2.0 * log_abs_u))
+    if top == -np.inf:
+        return np.zeros_like(log_abs_u), 0.0, 0.0
+    e = np.exp(2.0 * log_abs_u - top)
+    shares = e / float(np.sum(e))
+    return shares, float(shares.max()), float(1.0 / np.sum(shares ** 2))
 
 
 def cv_tmle_confirmation(
@@ -192,34 +211,48 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     remaining-group sums use :func:`_all_but_one`, so weights spanning many orders of
     magnitude never cancel to a spurious zero. With ``shift_h = sum_{i in h} w s``, ``U_g`` is
     evaluated as ``num_g shift_{-g} - shift_g num_{-g}`` (``= S (num_g - beta shift_g)``, since
-    the ``num_g shift_g`` terms cancel identically), so ``beta`` is never subtracted; ``w``, ``phi``
-    and ``s`` are rescaled by their maxima first, which leaves every output unchanged.
+    the ``num_g shift_g`` terms cancel identically), so ``beta`` is never subtracted.
+
+    Scaling: ``phi`` and ``s`` are divided by their maxima; each group's weights by the
+    group's largest weight ``c_g`` (so a group is active exactly when a raw weight is
+    positive); the complements of group ``g`` are taken relative to ``max_{h != g} c_h``;
+    shares are formed from ``log |U_g|``. No positive weight underflows, no partial sum
+    overflows, and the outputs equal the unscaled formulas.
     """
     phi = _vector(eif_scores, 'eif_scores')
     n = len(phi)
     labels = _labels(groups, 'groups', n)
     w = _raw_weights(weights, n)
-    w = w / w.max()                                # scale-free: every output is invariant to the weight scale
     require(isinstance(top_k, (int, np.integer)) and top_k >= 0, 'top_k must be a nonnegative integer')
-    W = float(w.sum())
-    q = w / W
-    s, s_bar = _shifts(row_shifts, delivered_shift, q)
-    psi = float(w @ phi) / W
-    beta = psi / s_bar
+    q = w / w.max()
+    s, _ = _shifts(row_shifts, delivered_shift, q / q.sum())
     names, inverse = np.unique(labels, return_inverse=True)
-    W_g = np.bincount(inverse, weights=w, minlength=len(names))
-    active = W_g > 0
+    G = len(names)
+    c = np.zeros(G)
+    np.maximum.at(c, inverse, w)                   # largest raw weight per group
+    active = c > 0
     require(int(active.sum()) >= 2, 'leave-one-group-out needs at least two groups with positive weight')
-    rest = _all_but_one(W_g)                       # > 0 for every group: at least two groups carry weight
-    num_g = np.bincount(inverse, weights=w * phi, minlength=len(names))
-    shift_g = np.bincount(inverse, weights=w * s, minlength=len(names))
-    psi_minus, s_minus = _all_but_one(num_g) / rest, _all_but_one(shift_g) / rest
-    defined = active & (s_minus > 0)
-    loo = np.where(defined, psi_minus / np.where(defined, s_minus, 1.0), np.nan)
+    wt = w / np.where(active, c, 1.0)[inverse]      # within-group scaled weights, max 1 per active group
     phi_scale, s_scale = float(np.max(np.abs(phi))) or 1.0, float(np.max(s))
-    num_u = np.bincount(inverse, weights=w * (phi / phi_scale), minlength=len(names))
-    shift_u = np.bincount(inverse, weights=w * (s / s_scale), minlength=len(names))
-    shares, s_max, g_eff = _shares(num_u * _all_but_one(shift_u) - shift_u * _all_but_one(num_u))
+    W_t, N_t, S_t = (np.bincount(inverse, weights=v, minlength=G)
+                     for v in (wt, wt * (phi / phi_scale), wt * (s / s_scale)))
+    log_c = np.full(G, -np.inf)
+    log_c[active] = np.log(c[active])
+    log_cm = _all_but_one_max(log_c)               # finite: at least two groups are active
+    N_c, S_c = np.zeros(G), np.zeros(G)
+    for scale in np.unique(log_cm):                # at most two values: the largest and second-largest c
+        m = log_cm == scale
+        a = np.exp(np.minimum(log_c - scale, 0.0))  # capped only at g itself, which its complement excludes
+        N_c[m], S_c[m] = _all_but_one(a * N_t)[m], _all_but_one(a * S_t)[m]
+    unit = phi_scale / s_scale
+    defined = active & (S_c > 0)
+    loo = np.where(defined, N_c / np.where(defined, S_c, 1.0) * unit, np.nan)
+    a = np.exp(log_c - float(log_c.max()))
+    beta = float(a @ N_t) / float(a @ S_t) * unit
+    W_share = a * W_t / float(a @ W_t)
+    with np.errstate(divide='ignore'):
+        log_u = log_c + log_cm + np.log(np.abs(N_t * S_c - S_t * N_c))
+    shares, s_max, g_eff = _shares_from_log(log_u)
     n_obs = np.bincount(inverse, minlength=len(names))
     idx = np.flatnonzero(defined)                  # names are sorted, so argmin/argmax ties go to the first label
     lo, hi = idx[np.argmin(loo[idx])], idx[np.argmax(loo[idx])]
@@ -230,7 +263,7 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
                 min_group=str(names[lo]), max_group=str(names[hi]),
                 sign_flips_on_any_drop=bool(beta != 0 and np.any(np.sign(loo[idx]) == -np.sign(beta))),
                 g_eff=g_eff, s_max=s_max,
-                top_influential=[dict(group=str(names[i]), n_obs=int(n_obs[i]), weight_share=float(W_g[i] / W),
+                top_influential=[dict(group=str(names[i]), n_obs=int(n_obs[i]), weight_share=float(W_share[i]),
                                       s_g=float(shares[i]), loo_per_mmhg=opt(loo[i]),
                                       shift_per_mmhg=opt(loo[i] - beta)) for i in order])
 
@@ -274,6 +307,15 @@ def _log_e_value(log_rr: float) -> float:
 def _exp_or_none(log_value: float) -> float | None:
     """``exp(log_value)``, or ``None`` when it would overflow float64."""
     return float(np.exp(log_value)) if log_value < _LOG_FLOAT_MAX else None
+
+
+def _standardised(effect: float, shift: float, sd: float) -> float:
+    """``effect * shift / sd`` correctly rounded, with no intermediate overflow or underflow."""
+    if effect == 0.0:
+        return 0.0
+    require(math.log(effect) + math.log(shift) - math.log(sd) < _LOG_FLOAT_MAX - 1e-6,
+            'standardised effect overflows float64')
+    return float(Fraction(effect) * Fraction(shift) / Fraction(sd))
 
 
 def unmeasured_confounding_bounds(
@@ -326,10 +368,8 @@ def unmeasured_confounding_bounds(
         require(np.isfinite(sd) and sd > 0, 'outcome residual SD must be positive')
         require(np.isfinite(shift) and shift > 0, 'delivered shift must be positive')
 
-        d_point = abs(est) * shift / sd
-        require(np.isfinite(d_point), 'standardised effect overflows float64')
         lower = max(0.0, abs(est) - t_crit * se)
-        d_ci = lower * shift / sd
+        d_point, d_ci = _standardised(abs(est), shift, sd), _standardised(lower, shift, sd)
         log_point, log_ci = _log_e_value(0.91 * d_point), _log_e_value(0.91 * d_ci)
         point, ci = _exp_or_none(log_point), _exp_or_none(log_ci)
         e_value = dict(method='approximate_continuous_e_value', reference='VanderWeele & Ding (2017)',
