@@ -43,9 +43,12 @@ def _load_convey_modules(convey_scripts: Path | None = None) -> None:
     if env_path:
         candidates.append(Path(env_path))
     candidates.extend(DEFAULT_CONVEY_CANDIDATES)
-    for cand in candidates:
-        if cand.is_dir() and str(cand) not in sys.path:
-            sys.path.insert(0, str(cand))
+    for cand in reversed(candidates):
+        if cand.is_dir():
+            s = str(cand)
+            if s in sys.path:
+                sys.path.remove(s)
+            sys.path.insert(0, s)
     import arc_style as _arc
     import export_figure as _exp_fig
     arc, exp_fig = _arc, _exp_fig
