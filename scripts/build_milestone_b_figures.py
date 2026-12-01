@@ -39,7 +39,10 @@ def _load_convey_modules(convey_scripts: Path | None = None) -> None:
     env_path = os.environ.get("CONVEY_FIGURE_SCRIPTS")
     candidates = []
     if convey_scripts is not None:
-        candidates.append(Path(convey_scripts))
+        cp = Path(convey_scripts)
+        if not cp.is_dir():
+            raise FileNotFoundError(f"--convey-scripts directory does not exist: {cp}")
+        candidates.append(cp)
     if env_path:
         candidates.append(Path(env_path))
     candidates.extend(DEFAULT_CONVEY_CANDIDATES)
