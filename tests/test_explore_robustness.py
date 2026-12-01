@@ -257,6 +257,25 @@ def test_loo_extreme_exponents_keep_groups_active_and_sums_finite():
     assert rb._all_but_one_max(np.asarray([3.0, 9.0, 1.0])).tolist() == [9.0, 3.0, 9.0]
 
 
+def test_groups_of_different_types_never_merge():
+    """Review counterexample: astype(str) merged int 1 and str '1' into one group."""
+    res = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([1, '1', 2], dtype=object), delivered_shift=1.0,
+                                       top_k=3)
+    loo = {e['group']: e['loo_per_mmhg'] for e in res['top_influential']}
+    assert res['n_groups'] == 3 and loo == {'int:1': 2.5, 'str:1': 2.0, '2': 1.5}
+    same = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([np.int64(1), 1, 2], dtype=object),
+                                        delivered_shift=1.0)
+    assert same['n_groups'] == 2 and {e['group'] for e in same['top_influential']} == {'1', '2'}
+    codes, labels = rb._group_codes(np.asarray(['b', 'a', 'b']), 'g', 3)
+    assert codes.tolist() == [1, 0, 1] and labels.tolist() == ['a', 'b']
+    v = nuisances(seed=9, n=60)
+    mixed = np.array([1 if i % 3 == 0 else '1' if i % 3 == 1 else 2 for i in range(60)], dtype=object)
+    by_type = call_cv(v, delivered_shift=1.0, clusters=mixed, states=mixed)
+    by_code = call_cv(v, delivered_shift=1.0, clusters=np.arange(60) % 3, states=np.arange(60) % 3)
+    assert by_type['state_cr1']['n_states'] == 3
+    assert by_type['se_cluster_per_mmhg'] == by_code['se_cluster_per_mmhg']
+
+
 # ---------------------------------------------------------------------------
 # unmeasured_confounding_bounds
 # ---------------------------------------------------------------------------
@@ -386,27 +405,27 @@ def synthetic_within_state(seed=7, n_states=3, counties=8, tracts=8):
                                 moved=rng.random(len(rows)) < 0.6)
 
 
-def test_within_state_r_d_is_one_stacked_eval_and_r_a_is_bit_for_bit_unchanged(monkeypatch):
+def test_within_state_r_d_comes_from_the_same_fit_and_r_a_is_bit_for_bit_unchanged(monkeypatch):
     data = synthetic_within_state()
     splits = ws.make_balanced_county_folds(data.counties, data.states, data.a, 3)
     original = ws.fit_platt_calibrated_origin
     calls = []
 
-    def spy(F0, F1, F_eval, *args, **kwargs):
-        ratio, diag = original(F0, F1, F_eval, *args, **kwargs)
-        half = len(F_eval) // 2
-        single, _ = original(F0, F1, F_eval[:half], *args, **kwargs)
-        calls.append((ratio, single))
-        return ratio, diag
+    def spy(F0, F1, F_eval, *args, F_eval_shifted=None, **kwargs):
+        out = original(F0, F1, F_eval, *args, F_eval_shifted=F_eval_shifted, **kwargs)
+        alone, _ = original(F0, F1, F_eval, *args, **kwargs)
+        calls.append((out[0], alone, F_eval_shifted is not None and len(out) == 3))
+        return out
 
     monkeypatch.setattr(ws, 'fit_platt_calibrated_origin', spy)
     g_learners = [ws.GLearner('logit', lambda s: LogisticRegression(max_iter=500), 0),
                   ws.GLearner('gbm', lambda s: HistGradientBoostingClassifier(max_iter=30, random_state=s), 0),
                   ws.GLearner('old', lambda s: LogisticRegression(max_iter=500), 0, eval_mode='final_refit')]
     fit = ws.fit_cross_fitted_within_state(data, splits, delta=2.0, q_learners=[], g_learners=g_learners)
-    assert len(calls) == 3 * len(g_learners)                              # one stacked fit per fold and learner
-    for ratio, single in calls:
-        np.testing.assert_array_equal(ratio[:len(single)], single)
+    assert len(calls) == 3 * len(g_learners)                              # one fit per fold and learner
+    for ratio, alone, shifted in calls:
+        assert shifted
+        np.testing.assert_array_equal(ratio, alone)
     for g in g_learners:
         r_a, r_d = fit.r_a[g.name], fit.r_d[g.name]
         np.testing.assert_array_equal(r_d[~data.moved], r_a[~data.moved])
@@ -473,14 +492,52 @@ def test_weighted_origin_inner_ensemble_fits_no_final_model(make):
     assert built == [20, 21, 22, 119] and legacy_diag['eval_mode'] == 'final_refit'
     assert diag['weighting'] == legacy_diag['weighting'] and diag['slope'] == legacy_diag['slope']
     assert not np.allclose(ratio, legacy)
-    stacked, _ = an.fit_weighted_platt_calibrated_origin(F0, F1, np.vstack([F_ev, F_ev + 1]), clusters, w,
-                                                         lambda s: make(), seed=20)
-    np.testing.assert_array_equal(stacked[:len(F_ev)], ratio)
+    with_d, ratio_d, _ = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, w, lambda s: make(),
+                                                                 seed=20, F_eval_shifted=F_ev + 1)
+    np.testing.assert_array_equal(with_d, ratio)
+    np.testing.assert_array_equal(ratio_d, an.fit_weighted_platt_calibrated_origin(
+        F0, F1, F_ev + 1, clusters, w, lambda s: make(), seed=20)[0])
     built.clear()
     _, uniform = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, np.ones(len(F0)), factory, seed=20)
     assert built == [20, 21, 22] and uniform['eval_mode'] == 'inner_ensemble' and uniform['weighting'] == 'uniform'
     with pytest.raises(ValueError, match='unknown eval_mode'):
         an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, w, factory, seed=20, eval_mode='x')
+
+
+class BatchCentred:
+    """Batch-dependent classifier: P(shifted) = expit(x0 - mean(x0)) over whatever rows one call scores."""
+
+    def fit(self, X, y):
+        self.classes_ = np.asarray([0, 1])
+        return self
+
+    def predict_proba(self, X):
+        p = expit(X[:, 0] - X[:, 0].mean())
+        return np.column_stack([1.0 - p, p])
+
+
+@pytest.mark.parametrize('eval_mode', ['inner_ensemble', 'final_refit'])
+@pytest.mark.parametrize('weighted', [False, True])
+def test_shifted_eval_rows_never_change_r_a_for_a_batch_dependent_classifier(weighted, eval_mode):
+    F0, F1, F_ev, clusters, w = origin_design(seed=5)
+    F_ev_d = F_ev + np.asarray([0.5, 0.0])
+    if weighted:
+        def fit(F, **kw):
+            return an.fit_weighted_platt_calibrated_origin(F0, F1, F, clusters, w, lambda s: BatchCentred(), seed=4,
+                                                           eval_mode=eval_mode, **kw)
+    else:
+        def fit(F, **kw):
+            return ws.fit_platt_calibrated_origin(F0, F1, F, clusters, lambda s: BatchCentred(), seed=4,
+                                                  eval_mode=eval_mode, **kw)
+    alone, alone_d = fit(F_ev)[0], fit(F_ev_d)[0]
+    r_a, r_d, diag = fit(F_ev, F_eval_shifted=F_ev_d)
+    np.testing.assert_array_equal(r_a, alone)
+    np.testing.assert_array_equal(r_d, alone_d)
+    assert diag['eval_mode'] == eval_mode
+    stacked = fit(np.vstack([F_ev, F_ev_d]))[0][:len(F_ev)]                # the defect separate calls avoid
+    assert not np.array_equal(stacked, alone)
+    with pytest.raises(ValueError, match='shifted eval rows are misaligned'):
+        fit(F_ev, F_eval_shifted=F_ev_d[:-1])
 
 
 def cluster_anchor(binary, seed=11):

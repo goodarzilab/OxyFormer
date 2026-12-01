@@ -25,6 +25,7 @@ within-state SE convention), which gives the same point estimates.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from fractions import Fraction
 import math
@@ -54,10 +55,23 @@ def _raw_weights(weights: Any, n: int) -> np.ndarray:
     return w
 
 
-def _labels(values: Any, name: str, n: int) -> np.ndarray:
-    labels = np.asarray(values).astype(str)
-    require(labels.shape == (n,), f'{name} are misaligned')
-    return labels
+def _group_codes(values: Any, name: str, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Integer group codes and display labels, keyed by ``(type, value)``.
+
+    NumPy scalars are first unwrapped (``np.int64(1)`` and ``1`` are one group) but values
+    of different types never merge (``1`` and ``'1'`` are two groups). Groups are ordered
+    by ``(str(value), type name)``, so all-string labels keep their sorted order. A label
+    is ``str(value)`` unless two groups share it, then ``'<type>:<value>'``.
+    """
+    raw = np.asarray(values, dtype=object)
+    require(raw.shape == (n,), f'{name} are misaligned')
+    keys = [(type(v), v) for v in (x.item() if isinstance(x, np.generic) else x for x in raw.tolist())]
+    unique = sorted(set(keys), key=lambda k: (str(k[1]), k[0].__name__))
+    index = {k: i for i, k in enumerate(unique)}
+    text = [str(v) for _, v in unique]
+    clash = Counter(text)
+    labels = [t if clash[t] == 1 else f'{k[0].__name__}:{t}' for t, k in zip(text, unique)]
+    return np.fromiter((index[k] for k in keys), dtype=np.int64, count=n), np.asarray(labels, dtype=object)
 
 
 def _shifts(row_shifts: Any, delivered_shift: float, q: np.ndarray) -> tuple[np.ndarray, float]:
@@ -73,14 +87,13 @@ def _shifts(row_shifts: Any, delivered_shift: float, q: np.ndarray) -> tuple[np.
     return s, s_bar
 
 
-def _group_shares(u: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
+def _group_shares(u: np.ndarray, codes: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
     """``U_g = sum_{i in g} u_i``, ``s_g = U_g^2 / sum U^2`` (0 when the sum is 0), ``s_max`` and ``G_eff``.
 
     The definitions of ``within_state.compute_conley_inference``, without its distance matrix.
     """
-    groups, inverse = np.unique(labels, return_inverse=True)
-    U = np.bincount(inverse, weights=u, minlength=len(groups))
-    return (groups, U) + _shares(U)
+    U = np.bincount(codes, weights=u)
+    return (U,) + _shares(U)
 
 
 def _shares(U: np.ndarray) -> tuple[np.ndarray, float, float]:
@@ -175,12 +188,12 @@ def cv_tmle_confirmation(
 
     se = ci = g_eff = s_max = None
     if clusters is not None:
-        _, U, _, s_max, g_eff = _group_shares(u, _labels(clusters, 'clusters', n))
+        U, _, s_max, g_eff = _group_shares(u, _group_codes(clusters, 'clusters', n)[0])
         se = float(np.sqrt(np.sum(U ** 2)))
         ci = [beta - Z95 * se, beta + Z95 * se]
     state_cr1 = None
     if states is not None:
-        inf = compute_state_cluster_inference(n * u, _labels(states, 'states', n),
+        inf = compute_state_cluster_inference(n * u, _group_codes(states, 'states', n)[0],   # codes: no merging
                                               g_eff_df=g_eff if g_eff else None)
         se_s, t_s = inf['se_state_cr1'], inf['t_crit']
         state_cr1 = dict(se_state_cr1_per_mmhg=se_s, t_crit_state_cr1=t_s, g_eff_state=inf['g_eff_state'],
@@ -221,12 +234,11 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     """
     phi = _vector(eif_scores, 'eif_scores')
     n = len(phi)
-    labels = _labels(groups, 'groups', n)
+    inverse, names = _group_codes(groups, 'groups', n)
     w = _raw_weights(weights, n)
     require(isinstance(top_k, (int, np.integer)) and top_k >= 0, 'top_k must be a nonnegative integer')
     q = w / w.max()
     s, _ = _shifts(row_shifts, delivered_shift, q / q.sum())
-    names, inverse = np.unique(labels, return_inverse=True)
     G = len(names)
     c = np.zeros(G)
     np.maximum.at(c, inverse, w)                   # largest raw weight per group

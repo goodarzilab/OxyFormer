@@ -85,15 +85,11 @@ import unicodedata
 import numpy as np
 import pandas as pd
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
 
 from oxyformer.explore.within_state import (
     MAX_G_ORIGINAL_ROWS,
     MAX_Q_CONTEXT_ROWS,
-    ODDS_LOG_CLIP,
-    PLATT_C,
-    PLATT_LOGIT_CLIP,
     TABICL_CLASSIFIER_FILE,
     TABICL_REGRESSOR_FILE,
     Z95,
@@ -105,6 +101,8 @@ from oxyformer.explore.within_state import (
     RegressorFactory,
     WithinStateInputs,
     WithinStateSupport,
+    _fit_platt,
+    _platt_odds,
     _raw_logits,
     compute_state_cluster_inference,
     compute_within_state_support,
@@ -1478,8 +1476,8 @@ def fit_weighted_platt_calibrated_origin(
     F0: np.ndarray, F1: np.ndarray, F_eval: np.ndarray, clusters: np.ndarray, weights: np.ndarray,
     make_classifier: ClassifierFactory, *, seed: int, ids: np.ndarray | None = None, cap: int | None = None,
     salt: str = 'a7-v2', inner_splits: int = 3, score: Literal['proba', 'decision'] = 'proba',
-    eval_mode: EvalMode = 'inner_ensemble',
-) -> tuple[np.ndarray, dict]:
+    eval_mode: EvalMode = 'inner_ensemble', F_eval_shifted: np.ndarray | None = None,
+) -> tuple[np.ndarray, ...]:
     """Target-weighted density ratio ``r_w = dP_w(A_d, X) / dP_w(A, X)`` at eval rows by origin classification.
 
     ``weights`` are the training targets' target-law weights (any positive scale). Uniform
@@ -1500,8 +1498,12 @@ def fit_weighted_platt_calibrated_origin(
     (default) calibrates the mean raw eval logit of the inner-fold models, which saw the
     same context size as the logits Platt was fitted on, with no further fit;
     ``'final_refit'`` (legacy) calibrates one extra classifier fitted on every row.
+    ``F_eval_shifted`` is scored by the same models and calibrator in separate calls and
+    returns ``(ratio, ratio_shifted, diag)``, as in ``fit_platt_calibrated_origin``.
     """
     _check(eval_mode in ('inner_ensemble', 'final_refit'), f'unknown eval_mode {eval_mode!r}')
+    _check(F_eval_shifted is None or np.shape(F_eval_shifted) == np.shape(F_eval), 'shifted eval rows are misaligned')
+    evals = [F_eval] if F_eval_shifted is None else [F_eval, F_eval_shifted]
     clusters, w = np.asarray(clusters), np.asarray(weights, dtype=np.float64)
     _check(len(F0) == len(F1) == len(clusters) == len(w) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
            'origin-classifier inputs are misaligned')
@@ -1511,10 +1513,10 @@ def fit_weighted_platt_calibrated_origin(
     ids_pos = np.asarray(ids)[pos] if ids is not None else None
     w = w / w.mean()
     if np.allclose(w, 1.0, rtol=0.0, atol=1e-12):
-        ratio, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed, ids=ids_pos,
-                                                  cap=cap, salt=salt, inner_splits=inner_splits, score=score,
-                                                  eval_mode=eval_mode)
-        return ratio, dict(diag, weighting='uniform')
+        *ratios, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed,
+                                                    ids=ids_pos, cap=cap, salt=salt, inner_splits=inner_splits,
+                                                    score=score, eval_mode=eval_mode, F_eval_shifted=F_eval_shifted)
+        return (*ratios, dict(diag, weighting='uniform'))
     keep = np.arange(len(F0))
     if cap is not None:                             # outcome-blind hash cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
@@ -1540,7 +1542,7 @@ def fit_weighted_platt_calibrated_origin(
     # Inner folds split the ORIGINAL rows by cluster before any resampling, so extreme weights can never
     # collapse the cluster groups; out-of-fold logits are taken on the original validation pairs.
     oof = np.zeros(2 * len(F0), dtype=np.float64)
-    eval_logits = np.zeros(len(F_eval), dtype=np.float64)
+    eval_logits = [np.zeros(len(F), dtype=np.float64) for F in evals]
     inner = []
     for i, (tr, va) in enumerate(GroupKFold(n_splits=inner_splits).split(F0, groups=clusters)):
         _check(not set(clusters[tr].tolist()) & set(clusters[va].tolist()), f'inner fold {i} shares clusters')
@@ -1550,23 +1552,21 @@ def fit_weighted_platt_calibrated_origin(
         logits = _raw_logits(model, X_va, score)
         oof[va], oof[len(F0) + va] = logits[:len(va)], logits[len(va):]
         if eval_mode == 'inner_ensemble':
-            eval_logits += _raw_logits(model, F_eval, score)
+            for acc, F in zip(eval_logits, evals):
+                acc += _raw_logits(model, F, score)
         inner.append(dict(n_train=int(len(tr)), n_val=int(len(va))))
     if eval_mode == 'inner_ensemble':
-        raw_eval = eval_logits / inner_splits
+        raw_evals = [acc / inner_splits for acc in eval_logits]
     else:
         final = make_classifier(seed + 99)
         fit_on(final, np.arange(len(F0)), [seed, 99])
-        raw_eval = _raw_logits(final, F_eval, score)
+        raw_evals = [_raw_logits(final, F, score) for F in evals]
     y_pair = np.concatenate([np.zeros(len(F0), dtype=int), np.ones(len(F0), dtype=int)])
-    clip = PLATT_LOGIT_CLIP
-    platt = LogisticRegression(C=PLATT_C, solver='lbfgs')
-    platt.fit(np.clip(oof, -clip, clip).reshape(-1, 1), y_pair, sample_weight=np.concatenate([w, w]))
-    calibrated = platt.decision_function(np.clip(raw_eval, -clip, clip).reshape(-1, 1))
-    ratio = np.exp(np.clip(calibrated, *ODDS_LOG_CLIP))
-    return ratio, dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
-                       n_originals=int(len(F0)), n_pairs=int(2 * len(F0)), inner_folds=inner,
-                       weighting='sample_weight' if weighted else 'weighted_resample')
+    platt = _fit_platt(oof, y_pair, sample_weight=np.concatenate([w, w]))
+    diag = dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
+                n_originals=int(len(F0)), n_pairs=int(2 * len(F0)), inner_folds=inner,
+                weighting='sample_weight' if weighted else 'weighted_resample')
+    return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
 def fit_weighted_g_cross_fit(
@@ -1579,7 +1579,7 @@ def fit_weighted_g_cross_fit(
     Same folds and features as ``fit_cross_fitted_within_state`` (training-partition
     imputation, training-target state statistics, one-hot strata, no raw A). In fold ``k``
     the training targets' weights are normalised to mean 1. Each g is fitted once per fold
-    (with its ``eval_mode``) and evaluated on the factual and shifted eval rows together;
+    (with its ``eval_mode``) and scores the factual and shifted eval rows in separate calls;
     ``return_r_d=True`` returns ``(r_a, r_d, platt)`` with ``r_d`` the ratio at
     ``(A + delta, X)`` (``r_a`` for rows that stay), else ``(r_a, platt)``.
     """
@@ -1606,17 +1606,18 @@ def fit_weighted_g_cross_fit(
         F1 = encode_features_onehot(a_d[tr_t], X_tr_t, data.states[tr_t], stats, all_states)
         F_ev = encode_features_onehot(data.a[ev_t], X_ev_t, data.states[ev_t], stats, all_states)
         F_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats, all_states)
-        moved_ev, m = data.moved[ev_t], len(ev_t)
+        moved_ev = data.moved[ev_t]
         w_fold = w_t[t_pos[tr_t]]
         _check(w_fold.sum() > 0, f'fold {fold}: training targets carry no weight')
         for g in g_learners:
-            ratio, diag = fit_weighted_platt_calibrated_origin(
-                F0, F1, np.vstack([F_ev, F_ev_d]), data.counties[tr_t], w_fold / w_fold.mean(), g.factory,
+            ratio, ratio_d, diag = fit_weighted_platt_calibrated_origin(
+                F0, F1, F_ev, data.counties[tr_t], w_fold / w_fold.mean(), g.factory,
                 seed=g.seed + 10 * fold, ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt,
-                inner_splits=g.inner_splits, score=g.score, eval_mode=g.eval_mode)
-            _check(bool(np.isfinite(ratio).all() and (ratio > 0).all()), f'{g.name}: invalid density ratio')
-            ratios[g.name][slots] = ratio[:m]
-            ratios_d[g.name][slots] = np.where(moved_ev, ratio[m:], ratio[:m])
+                inner_splits=g.inner_splits, score=g.score, eval_mode=g.eval_mode, F_eval_shifted=F_ev_d)
+            _check(bool(np.isfinite(ratio).all() and (ratio > 0).all() and np.isfinite(ratio_d).all()
+                        and (ratio_d > 0).all()), f'{g.name}: invalid density ratio')
+            ratios[g.name][slots] = ratio
+            ratios_d[g.name][slots] = np.where(moved_ev, ratio_d, ratio)
             platt[g.name].append(dict(diag, fold=fold))
         covered[slots] = True
     _check(bool(covered.all()), 'a target was never evaluated')

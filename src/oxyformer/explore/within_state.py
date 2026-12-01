@@ -473,12 +473,24 @@ def _raw_logits(model: Any, X: np.ndarray, score: str) -> np.ndarray:
 def platt_calibrate_odds(raw_logits_oof: np.ndarray, labels_oof: np.ndarray,
                          raw_logits_eval: np.ndarray) -> tuple[np.ndarray, dict]:
     """Fit Platt scaling on out-of-fold logits; return calibrated odds ``r = p / (1 - p)`` at eval rows."""
+    model = _fit_platt(raw_logits_oof, labels_oof)
+    return _platt_odds(model, raw_logits_eval), dict(slope=float(model.coef_[0, 0]),
+                                                     intercept=float(model.intercept_[0]))
+
+
+def _fit_platt(raw_logits_oof: np.ndarray, labels_oof: np.ndarray, sample_weight: np.ndarray | None = None) -> Any:
     clip = PLATT_LOGIT_CLIP
     model = LogisticRegression(C=PLATT_C, solver='lbfgs')
-    model.fit(np.clip(raw_logits_oof, -clip, clip).reshape(-1, 1), np.asarray(labels_oof, dtype=int))
-    calibrated = model.decision_function(np.clip(raw_logits_eval, -clip, clip).reshape(-1, 1))
-    return (np.exp(np.clip(calibrated, *ODDS_LOG_CLIP)),
-            dict(slope=float(model.coef_[0, 0]), intercept=float(model.intercept_[0])))
+    model.fit(np.clip(raw_logits_oof, -clip, clip).reshape(-1, 1), np.asarray(labels_oof, dtype=int),
+              sample_weight=sample_weight)
+    return model
+
+
+def _platt_odds(model: Any, raw_logits: np.ndarray) -> np.ndarray:
+    """Calibrated odds of one eval array under a fitted Platt model (one call per array, never stacked)."""
+    clip = PLATT_LOGIT_CLIP
+    calibrated = model.decision_function(np.clip(raw_logits, -clip, clip).reshape(-1, 1))
+    return np.exp(np.clip(calibrated, *ODDS_LOG_CLIP))
 
 
 def fit_platt_calibrated_origin(
@@ -486,7 +498,8 @@ def fit_platt_calibrated_origin(
     make_classifier: ClassifierFactory, *, seed: int, ids: np.ndarray | None = None,
     cap: int | None = None, salt: str = 'a7-v2', inner_splits: int = 3,
     score: Literal['proba', 'decision'] = 'proba', eval_mode: EvalMode = 'inner_ensemble',
-) -> tuple[np.ndarray, dict]:
+    F_eval_shifted: np.ndarray | None = None,
+) -> tuple[np.ndarray, ...]:
     """Density ratio ``dP(A_d, X) / dP(A, X)`` at eval rows by classifying origin (0) vs shifted (1).
 
     Each original row contributes its factual pair (``F0``, label 0) and shifted pair
@@ -498,11 +511,18 @@ def fit_platt_calibrated_origin(
     on the same context size as the logits Platt saw; ``'final_refit'`` (legacy) fits a
     further classifier on every (capped) pair, whose larger context made the transferred
     calibration overconfident in the tails (3-seed A/B, Slurm 176208).
+
+    ``F_eval_shifted`` (the eval rows at ``A + delta``) is scored by the same fitted models
+    and Platt calibrator in separate calls, never stacked with ``F_eval``, so the factual
+    ratio is bit-for-bit what it is without it even for batch-dependent classifiers; the
+    result is then ``(ratio, ratio_shifted, diag)`` instead of ``(ratio, diag)``.
     """
     require(eval_mode in ('inner_ensemble', 'final_refit'), f'unknown eval_mode {eval_mode!r}')
     counties = np.asarray(counties)
     require(len(F0) == len(F1) == len(counties) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
             'origin-classifier inputs are misaligned')
+    require(F_eval_shifted is None or np.shape(F_eval_shifted) == F_eval.shape, 'shifted eval rows are misaligned')
+    evals = [F_eval] if F_eval_shifted is None else [F_eval, F_eval_shifted]
     keep = np.arange(len(F0))
     if cap is not None:
         require(ids is not None and len(ids) == len(F0), 'capped origin fits require row ids')
@@ -513,7 +533,7 @@ def fit_platt_calibrated_origin(
     require(len(np.unique(c_pair)) >= inner_splits, 'fewer counties than inner folds')
 
     oof = np.zeros(len(y_pair), dtype=np.float64)
-    inner, eval_logits = [], []
+    inner, eval_logits = [], [[] for _ in evals]
     for i, (tr, va) in enumerate(GroupKFold(n_splits=inner_splits).split(X_pair, y_pair, groups=c_pair)):
         shared = set(c_pair[tr].tolist()) & set(c_pair[va].tolist())
         require(not shared, f'inner fold {i} shares counties')
@@ -521,17 +541,19 @@ def fit_platt_calibrated_origin(
         model.fit(X_pair[tr], y_pair[tr])
         oof[va] = _raw_logits(model, X_pair[va], score)
         if eval_mode == 'inner_ensemble':
-            eval_logits.append(_raw_logits(model, F_eval, score))
+            for logits, F in zip(eval_logits, evals):
+                logits.append(_raw_logits(model, F, score))
         inner.append(dict(n_train=int(len(tr)), n_val=int(len(va)), shared_counties=len(shared)))
     if eval_mode == 'inner_ensemble':
-        raw_eval = np.mean(eval_logits, axis=0)
+        raw_evals = [np.mean(logits, axis=0) for logits in eval_logits]
     else:
         final = make_classifier(seed + 99)
         final.fit(X_pair, y_pair)
-        raw_eval = _raw_logits(final, F_eval, score)
-    ratio, platt = platt_calibrate_odds(oof, y_pair, raw_eval)
-    return ratio, dict(platt, eval_mode=eval_mode, n_originals=int(len(keep)), n_pairs=int(len(y_pair)),
-                       inner_folds=inner)
+        raw_evals = [_raw_logits(final, F, score) for F in evals]
+    platt = _fit_platt(oof, y_pair)
+    diag = dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
+                n_originals=int(len(keep)), n_pairs=int(len(y_pair)), inner_folds=inner)
+    return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
 # ---------------------------------------------------------------------------
@@ -589,9 +611,9 @@ def fit_cross_fitted_within_state(
     Per outer fold: median imputation and state statistics come from the training
     partition only; Q trains on every training row; g trains on training targets
     (the target law), pairing each with its shifted copy. Each g is fitted once per
-    fold and evaluated on the factual and shifted eval rows together, so ``r_a`` is
-    unchanged and ``r_d`` (the ratio at ``(A + delta, X)``, equal to ``r_a`` for rows
-    that stay) costs no extra fit.
+    fold and scores the factual and shifted eval rows in separate calls
+    (``F_eval_shifted``), so ``r_a`` is unchanged and ``r_d`` (the ratio at
+    ``(A + delta, X)``, equal to ``r_a`` for rows that stay) costs no extra fit.
     """
     require(np.isfinite(delta) and delta > 0, 'delta must be positive')
     names = [q.name for q in q_learners] + [g.name for g in g_learners]
@@ -657,13 +679,14 @@ def fit_cross_fitted_within_state(
             Fg_ev = encode_features_onehot(data.a[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
             Fg_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
         for g in g_learners:
-            ratio, diag = fit_platt_calibrated_origin(
-                Fg_0, Fg_1, np.vstack([Fg_ev, Fg_ev_d]), data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
+            ratio, ratio_d, diag = fit_platt_calibrated_origin(
+                Fg_0, Fg_1, Fg_ev, data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
                 ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score,
-                eval_mode=g.eval_mode)
-            require(np.isfinite(ratio).all() and (ratio > 0).all(), f'{g.name}: invalid density ratio')
-            result.r_a[g.name][slots] = ratio[:len(ev_t)]
-            result.r_d[g.name][slots] = np.where(moved_ev, ratio[len(ev_t):], ratio[:len(ev_t)])
+                eval_mode=g.eval_mode, F_eval_shifted=Fg_ev_d)
+            require(np.isfinite(ratio).all() and (ratio > 0).all() and np.isfinite(ratio_d).all()
+                    and (ratio_d > 0).all(), f'{g.name}: invalid density ratio')
+            result.r_a[g.name][slots] = ratio
+            result.r_d[g.name][slots] = np.where(moved_ev, ratio_d, ratio)
             result.platt[g.name].append(dict(diag, fold=fold))
 
         record['seconds'] = time.monotonic() - started
