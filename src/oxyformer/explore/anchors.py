@@ -99,12 +99,14 @@ from oxyformer.explore.within_state import (
     Z95,
     ClassifierFactory,
     CrossFitResult,
+    EvalMode,
     GLearner,
     QLearner,
     RegressorFactory,
     WithinStateInputs,
     WithinStateSupport,
     _raw_logits,
+    compute_state_cluster_inference,
     compute_within_state_support,
     default_checkpoint,
     deterministic_subsample_idx,
@@ -119,6 +121,7 @@ from oxyformer.explore.within_state import (
     tabicl_regressor_factory,
     verify_checkpoint,
 )
+from oxyformer.explore import robustness
 
 EXPLORATORY_NOTICE = 'Exploratory; certifies no release criterion.'
 LABELS = dict(exploratory=True, notice=EXPLORATORY_NOTICE, effect_release_authorized=False,
@@ -1371,8 +1374,15 @@ def _weighted_r2(y: np.ndarray, mu: np.ndarray, w: np.ndarray) -> float:
 
 
 def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fold_ids: Any, clusters: Any,
-                          moved: Any, delta: float, weights: Any) -> dict:
-    """Weighted one-step and Hajek estimates per delivered mmHg with every permanent reporting invariant."""
+                          moved: Any, delta: float, weights: Any, states: np.ndarray | None = None) -> dict:
+    """Weighted one-step and Hajek estimates per delivered mmHg with every permanent reporting invariant.
+
+    With ``states`` (strata aligned with the rows) the one-step block also carries
+    stratum-clustered ``CR1 + t(df_eff - 1)`` inference
+    (``within_state.compute_state_cluster_inference``) on ``n`` times the per-mmHg ratio
+    influence, i.e. ``U_s = sum_{i in s} u_i`` as for the cluster SE, with ``df_eff``
+    capped at the cluster ``G_eff``.
+    """
     y, mu_a, mu_d, r_a = (np.asarray(v, dtype=np.float64) for v in (y, mu_a, mu_d, r_a))
     fold_ids, clusters, moved = np.asarray(fold_ids), np.asarray(clusters), np.asarray(moved, dtype=bool)
     n = len(y)
@@ -1419,6 +1429,15 @@ def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fo
                                 landing_ess=ess_f, landing_ess_pct=ess_pct_f,
                                 weighted_ratio_ess=ratio_ess_f, weighted_ratio_ess_pct=ratio_ess_pct_f)
     se, se_h = inf['se_cluster'], inf_h['se_cluster']
+    stratum: dict[str, Any] = {}
+    if states is not None:
+        states = np.asarray(states)
+        _check(states.shape == (n,), 'states are misaligned')
+        st = compute_state_cluster_inference(n * u_ratio, states, g_eff_df=inf['g_eff'])
+        se_s, t_s = st['se_state_cr1'], st['t_crit']
+        stratum = dict(se_stratum_cr1_per_mmhg=se_s, t_crit_stratum_cr1=t_s, g_eff_stratum=st['g_eff_state'],
+                       ci95_stratum_cr1_t_per_mmhg=None if se_s is None else [beta - t_s * se_s, beta + t_s * se_s],
+                       stratum_inference=st)
     return dict(
         label=label, n_targets=n, n_movers=int(moved.sum()), n_clusters=inf['n_clusters'],
         delivered_shift_mmhg=delivered, nominal_shift_mmhg=float(delta), r2=r2,
@@ -1430,7 +1449,7 @@ def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fo
         one_step=dict(psi=psi, per_mmhg=beta, se_iid_per_mmhg=inf['se_iid'], se_cluster_per_mmhg=se,
                       ci95_cluster_per_mmhg=[beta - Z95 * se, beta + Z95 * se], inference=inf,
                       se_fixed_shift_per_mmhg=inf_fixed['se_cluster'] / delivered,
-                      inference_fixed_shift=inf_fixed),
+                      inference_fixed_shift=inf_fixed, **stratum),
         hajek_one_step=dict(psi=psi_h, per_mmhg=beta_h, se_cluster_per_mmhg=se_h,
                             ci95_cluster_per_mmhg=[beta_h - Z95 * se_h, beta_h + Z95 * se_h],
                             s_max=inf_h['s_max'], g_eff=inf_h['g_eff'], inference=inf_h,
@@ -1459,6 +1478,7 @@ def fit_weighted_platt_calibrated_origin(
     F0: np.ndarray, F1: np.ndarray, F_eval: np.ndarray, clusters: np.ndarray, weights: np.ndarray,
     make_classifier: ClassifierFactory, *, seed: int, ids: np.ndarray | None = None, cap: int | None = None,
     salt: str = 'a7-v2', inner_splits: int = 3, score: Literal['proba', 'decision'] = 'proba',
+    eval_mode: EvalMode = 'inner_ensemble',
 ) -> tuple[np.ndarray, dict]:
     """Target-weighted density ratio ``r_w = dP_w(A_d, X) / dP_w(A, X)`` at eval rows by origin classification.
 
@@ -1475,7 +1495,13 @@ def fit_weighted_platt_calibrated_origin(
     * any other classifier (e.g. TabICL) is trained on a deterministic
       probability-proportional-to-weight resample drawn only from the training rows, which
       represents ``P_w`` restricted to them.
+
+    ``eval_mode`` matches ``within_state.fit_platt_calibrated_origin``: ``'inner_ensemble'``
+    (default) calibrates the mean raw eval logit of the inner-fold models, which saw the
+    same context size as the logits Platt was fitted on, with no further fit;
+    ``'final_refit'`` (legacy) calibrates one extra classifier fitted on every row.
     """
+    _check(eval_mode in ('inner_ensemble', 'final_refit'), f'unknown eval_mode {eval_mode!r}')
     clusters, w = np.asarray(clusters), np.asarray(weights, dtype=np.float64)
     _check(len(F0) == len(F1) == len(clusters) == len(w) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
            'origin-classifier inputs are misaligned')
@@ -1485,10 +1511,9 @@ def fit_weighted_platt_calibrated_origin(
     ids_pos = np.asarray(ids)[pos] if ids is not None else None
     w = w / w.mean()
     if np.allclose(w, 1.0, rtol=0.0, atol=1e-12):
-        # Pinned to the legacy full-data refit so the uniform path matches the weighted one below.
         ratio, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed, ids=ids_pos,
                                                   cap=cap, salt=salt, inner_splits=inner_splits, score=score,
-                                                  eval_mode='final_refit')
+                                                  eval_mode=eval_mode)
         return ratio, dict(diag, weighting='uniform')
     keep = np.arange(len(F0))
     if cap is not None:                             # outcome-blind hash cap on positive-weight originals
@@ -1515,6 +1540,7 @@ def fit_weighted_platt_calibrated_origin(
     # Inner folds split the ORIGINAL rows by cluster before any resampling, so extreme weights can never
     # collapse the cluster groups; out-of-fold logits are taken on the original validation pairs.
     oof = np.zeros(2 * len(F0), dtype=np.float64)
+    eval_logits = np.zeros(len(F_eval), dtype=np.float64)
     inner = []
     for i, (tr, va) in enumerate(GroupKFold(n_splits=inner_splits).split(F0, groups=clusters)):
         _check(not set(clusters[tr].tolist()) & set(clusters[va].tolist()), f'inner fold {i} shares clusters')
@@ -1523,16 +1549,22 @@ def fit_weighted_platt_calibrated_origin(
         X_va, _ = pairs(va)
         logits = _raw_logits(model, X_va, score)
         oof[va], oof[len(F0) + va] = logits[:len(va)], logits[len(va):]
+        if eval_mode == 'inner_ensemble':
+            eval_logits += _raw_logits(model, F_eval, score)
         inner.append(dict(n_train=int(len(tr)), n_val=int(len(va))))
-    final = make_classifier(seed + 99)
-    fit_on(final, np.arange(len(F0)), [seed, 99])
+    if eval_mode == 'inner_ensemble':
+        raw_eval = eval_logits / inner_splits
+    else:
+        final = make_classifier(seed + 99)
+        fit_on(final, np.arange(len(F0)), [seed, 99])
+        raw_eval = _raw_logits(final, F_eval, score)
     y_pair = np.concatenate([np.zeros(len(F0), dtype=int), np.ones(len(F0), dtype=int)])
     clip = PLATT_LOGIT_CLIP
     platt = LogisticRegression(C=PLATT_C, solver='lbfgs')
     platt.fit(np.clip(oof, -clip, clip).reshape(-1, 1), y_pair, sample_weight=np.concatenate([w, w]))
-    calibrated = platt.decision_function(np.clip(_raw_logits(final, F_eval, score), -clip, clip).reshape(-1, 1))
+    calibrated = platt.decision_function(np.clip(raw_eval, -clip, clip).reshape(-1, 1))
     ratio = np.exp(np.clip(calibrated, *ODDS_LOG_CLIP))
-    return ratio, dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]),
+    return ratio, dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
                        n_originals=int(len(F0)), n_pairs=int(2 * len(F0)), inner_folds=inner,
                        weighting='sample_weight' if weighted else 'weighted_resample')
 
@@ -1540,12 +1572,16 @@ def fit_weighted_platt_calibrated_origin(
 def fit_weighted_g_cross_fit(
     data: WithinStateInputs, splits: Sequence[tuple[np.ndarray, np.ndarray]], *, delta: float,
     g_learners: Sequence[GLearner], target_weights: np.ndarray, all_states: Sequence[Any],
-) -> tuple[dict[str, np.ndarray], dict[str, list[dict]]]:
+    return_r_d: bool = False,
+) -> tuple[dict[str, np.ndarray], ...]:
     """Out-of-fold ``r_w`` at every target for each g, under one scheme's target weights.
 
     Same folds and features as ``fit_cross_fitted_within_state`` (training-partition
     imputation, training-target state statistics, one-hot strata, no raw A). In fold ``k``
-    the training targets' weights are normalised to mean 1.
+    the training targets' weights are normalised to mean 1. Each g is fitted once per fold
+    (with its ``eval_mode``) and evaluated on the factual and shifted eval rows together;
+    ``return_r_d=True`` returns ``(r_a, r_d, platt)`` with ``r_d`` the ratio at
+    ``(A + delta, X)`` (``r_a`` for rows that stay), else ``(r_a, platt)``.
     """
     target = np.asarray(data.target, dtype=bool)
     n_t = int(target.sum())
@@ -1555,6 +1591,7 @@ def fit_weighted_g_cross_fit(
     t_pos[target] = np.arange(n_t)
     a_d = data.shifted(delta)
     ratios = {g.name: np.zeros(n_t) for g in g_learners}
+    ratios_d = {g.name: np.zeros(n_t) for g in g_learners}
     platt: dict[str, list[dict]] = {g.name: [] for g in g_learners}
     covered = np.zeros(n_t, dtype=bool)
     for fold, (tr, ev) in enumerate(splits):
@@ -1568,34 +1605,76 @@ def fit_weighted_g_cross_fit(
         F0 = encode_features_onehot(data.a[tr_t], X_tr_t, data.states[tr_t], stats, all_states)
         F1 = encode_features_onehot(a_d[tr_t], X_tr_t, data.states[tr_t], stats, all_states)
         F_ev = encode_features_onehot(data.a[ev_t], X_ev_t, data.states[ev_t], stats, all_states)
+        F_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats, all_states)
+        moved_ev, m = data.moved[ev_t], len(ev_t)
         w_fold = w_t[t_pos[tr_t]]
         _check(w_fold.sum() > 0, f'fold {fold}: training targets carry no weight')
         for g in g_learners:
             ratio, diag = fit_weighted_platt_calibrated_origin(
-                F0, F1, F_ev, data.counties[tr_t], w_fold / w_fold.mean(), g.factory, seed=g.seed + 10 * fold,
-                ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score)
+                F0, F1, np.vstack([F_ev, F_ev_d]), data.counties[tr_t], w_fold / w_fold.mean(), g.factory,
+                seed=g.seed + 10 * fold, ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt,
+                inner_splits=g.inner_splits, score=g.score, eval_mode=g.eval_mode)
             _check(bool(np.isfinite(ratio).all() and (ratio > 0).all()), f'{g.name}: invalid density ratio')
-            ratios[g.name][slots] = ratio
+            ratios[g.name][slots] = ratio[:m]
+            ratios_d[g.name][slots] = np.where(moved_ev, ratio[m:], ratio[:m])
             platt[g.name].append(dict(diag, fold=fold))
         covered[slots] = True
     _check(bool(covered.all()), 'a target was never evaluated')
-    return ratios, platt
+    return (ratios, ratios_d, platt) if return_r_d else (ratios, platt)
 
 
 def _scheme_g_fits(data: WithinStateInputs, splits: Sequence[tuple[np.ndarray, np.ndarray]], delta: float,
                    g_learners: Sequence[GLearner], schemes: Mapping[str, Any],
-                   all_states: Sequence[Any]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """One weighted g cross-fit per distinct normalised target-weight vector, keyed back to every scheme."""
-    cache: dict[bytes, tuple[dict, dict]] = {}
-    ratios, platt = {}, {}
+                   all_states: Sequence[Any]) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
+    """One weighted g cross-fit per distinct normalised target-weight vector, keyed back to every scheme.
+
+    Returns ``(r_a, r_d, platt)`` keyed by scheme.
+    """
+    cache: dict[bytes, tuple[dict, dict, dict]] = {}
+    ratios, ratios_d, platt = {}, {}, {}
     for name, w in schemes.items():
         w = np.asarray(w, dtype=np.float64)
         key = np.round(w / w.mean(), 12).tobytes()
         if key not in cache:
             cache[key] = fit_weighted_g_cross_fit(data, splits, delta=delta, g_learners=g_learners,
-                                                  target_weights=w, all_states=all_states)
-        ratios[name], platt[name] = cache[key]
-    return ratios, platt
+                                                  target_weights=w, all_states=all_states, return_r_d=True)
+        ratios[name], ratios_d[name], platt[name] = cache[key]
+    return ratios, ratios_d, platt
+
+
+def _anchor_robustness(scored: dict, y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.ndarray,
+                       r_d: np.ndarray, moved: np.ndarray, delta: float, weights: np.ndarray, clusters: np.ndarray,
+                       strata: np.ndarray, outcome_kind: str) -> dict:
+    """Attach :mod:`oxyformer.explore.robustness` diagnostics to one scored ``(scheme, combo)`` estimate.
+
+    ``cv_tmle``: logistic CV-TMLE for binary outcomes, identity otherwise, with cluster and
+    stratum ``CR1 + t`` inference on the per-mmHg ratio influence; ``loo_stratum``: exact
+    leave-one-stratum-out per delivered mmHg (``None`` with fewer than two weighted strata);
+    ``confounding_bounds``: Cinelli-Hazlett values on the stratum ``CR1`` SE with
+    ``df_eff - 1``, else the cluster SE with ``G_eff - 1`` (plus an approximate E-value on the
+    weighted OOF residual SD for continuous outcomes).
+    """
+    w = np.asarray(weights, dtype=np.float64)
+    shifts = float(delta) * np.asarray(moved, dtype=np.float64)
+    delivered = float(scored['delivered_shift_mmhg'])
+    phi = (mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)
+    weighted_strata = np.unique(np.asarray(strata)[w > 0])
+    o = scored['one_step']
+    st = o.get('stratum_inference') or {}
+    q = w / w.sum()
+    residual_sd = float(np.sqrt(q @ (y - mu_a) ** 2)) if outcome_kind == 'continuous' else 0.0
+    scored.update(
+        cv_tmle=robustness.cv_tmle_confirmation(
+            y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered, weights=w,
+            likelihood='logistic' if outcome_kind == 'binary' else 'identity', clusters=clusters, states=strata,
+            row_shifts=shifts),
+        loo_stratum=robustness.leave_one_group_out_audit(phi, strata, delivered_shift=delivered, weights=w,
+                                                         row_shifts=shifts) if len(weighted_strata) >= 2 else None,
+        confounding_bounds=robustness.bounds_from_inference(
+            o['per_mmhg'], o.get('se_stratum_cr1_per_mmhg'), st.get('df_eff'), o['se_cluster_per_mmhg'],
+            o['inference']['g_eff'], primary_label='stratum_cr1', fallback_label='cluster',
+            outcome_residual_sd=residual_sd if residual_sd > 0 else None, delivered_shift_mmhg=delivered))
+    return scored
 
 
 ANCHOR_PRIMARY_LABEL = 'A6-Q + A7-g (primary TabICLv2)'
@@ -1623,6 +1702,9 @@ def run_anchor(
     schemes with identical normalised weights share one fit) and every estimate uses its
     own scheme's ``r_w``. The null permutes cluster exposures within strata (``moved``
     fixed), reuses the outer folds and scores its first Q with its first g.
+
+    Every estimate carries stratum ``CR1 + t`` inference and the robustness diagnostics of
+    :func:`_anchor_robustness` (``cv_tmle``, ``loo_stratum``, ``confounding_bounds``).
     """
     _check(n_splits >= 2, 'at least two outer folds are required')
     q_routed = route_q_learners(data.outcome_kind, q_learners)
@@ -1633,6 +1715,7 @@ def run_anchor(
     n_t, n_m = int(target.sum()), int(ws_data.moved[target].sum())
     _check(n_m > 0, 'no movers among targets')
     c_t, y_t, moved_t = ws_data.counties[target], ws_data.y[target], ws_data.moved[target]
+    s_t = ws_data.states[target]
     schemes = dict(weight_schemes) if weight_schemes is not None else dict(
         equal_cluster=anchor_weights('equal_cluster', c_t), equal_unit=anchor_weights('equal_unit', c_t))
     _check(bool(schemes), 'at least one weight scheme is required')
@@ -1642,15 +1725,18 @@ def run_anchor(
     _check(len({g.name for g in g_learners}) == len(g_learners), 'duplicate g learner names')
     fits = fit_cross_fitted_within_state(ws_data, splits, delta=delta, q_learners=q_routed, g_learners=[],
                                          all_states=all_strata, log=log)
-    r_w, platt = _scheme_g_fits(ws_data, splits, delta, g_learners, schemes, all_strata)
+    r_w, r_w_d, platt = _scheme_g_fits(ws_data, splits, delta, g_learners, schemes, all_strata)
     results: dict[str, dict[str, dict]] = {name: {} for name in schemes}
     for label, q, g in combos:
         _check(q in fits.mu_a and g in {x.name for x in g_learners}, f'{label}: unknown learner {q} or {g}')
         for name, w in schemes.items():
-            results[name][label] = score_anchor_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g],
-                                                         fits.fold_ids, c_t, moved_t, delta, w)
+            results[name][label] = _anchor_robustness(
+                score_anchor_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g], fits.fold_ids, c_t,
+                                      moved_t, delta, w, states=s_t),
+                y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g], r_w_d[name][g], moved_t, delta, w, c_t, s_t,
+                data.outcome_kind)
     null: CrossFitResult | None = None
-    null_r_w = null_platt = None
+    null_r_w = null_r_w_d = null_platt = None
     if null_learners is not None:
         nq, ng = null_learners
         _check(bool(nq) and bool(ng), 'the null requires a Q and a g learner')
@@ -1660,15 +1746,19 @@ def run_anchor(
         null_data = replace(ws_data, a=a_null, moved=moved_null)
         null = fit_cross_fitted_within_state(null_data, splits, delta=delta, q_learners=nq, g_learners=[],
                                              all_states=all_strata, log=log)
-        null_r_w, null_platt = _scheme_g_fits(null_data, splits, delta, ng[:1], schemes, all_strata)
+        null_r_w, null_r_w_d, null_platt = _scheme_g_fits(null_data, splits, delta, ng[:1], schemes, all_strata)
+        qn, gn = nq[0].name, ng[0].name
         for name, w in schemes.items():
-            results[name][ANCHOR_NULL_LABEL] = score_anchor_estimate(
-                ANCHOR_NULL_LABEL, y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null_r_w[name][ng[0].name],
-                null.fold_ids, c_t, moved_null[target], delta, w)
+            results[name][ANCHOR_NULL_LABEL] = _anchor_robustness(
+                score_anchor_estimate(ANCHOR_NULL_LABEL, y_t, null.mu_a[qn], null.mu_d[qn], null_r_w[name][gn],
+                                      null.fold_ids, c_t, moved_null[target], delta, w, states=s_t),
+                y_t, null.mu_a[qn], null.mu_d[qn], null_r_w[name][gn], null_r_w_d[name][gn], moved_null[target],
+                delta, w, c_t, s_t, data.outcome_kind)
     return dict(LABELS, outcome_kind=data.outcome_kind, delta=float(delta), n_targets=n_t, n_movers=n_m,
                 n_clusters=int(len(np.unique(c_t))), n_strata=len(all_strata),
                 delivered_shift_mmhg=float(delta * n_m / n_t), results=results, folds=fits.folds,
-                platt=platt, null_platt=null_platt, r_a=r_w, null_r_a=null_r_w, fits=fits, null=null,
+                platt=platt, null_platt=null_platt, r_a=r_w, r_d=r_w_d, null_r_a=null_r_w, null_r_d=null_r_w_d,
+                fits=fits, null=null,
                 null_seed=int(null_seed) if null is not None else None)
 
 

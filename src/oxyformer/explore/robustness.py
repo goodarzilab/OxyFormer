@@ -1,0 +1,288 @@
+"""Exploratory robustness diagnostics: CV-TMLE confirmation, leave-one-group-out, confounding bounds.
+
+Exploratory; certifies no release criterion.
+
+Three pure NumPy/SciPy checks attached to the exploratory one-step readouts
+(plan sections 4.4 and 6.5):
+
+* :func:`cv_tmle_confirmation` targets the frozen out-of-fold nuisances with
+  :func:`oxyformer.estimation.targeting.fit_fluctuation` (no TMLE arithmetic is
+  re-implemented here) and compares the targeted value with the one-step estimate,
+  with cluster and stratum ``CR1 + t(df_eff - 1)`` inference on the targeted EIF;
+* :func:`leave_one_group_out_audit` recomputes the weighted estimate exactly with
+  each group (state, county, department, ...) removed and reports each group's
+  influence share ``s_g`` and the concentration ``G_eff``;
+* :func:`unmeasured_confounding_bounds` gives the Cinelli & Hazlett (2020)
+  partial-``R^2`` robustness values and an approximate continuous-outcome E-value
+  (VanderWeele & Ding 2017).
+
+Per-mmHg conventions. ``delivered_shift`` divides every estimate. When the optional
+``row_shifts`` (``delta * moved`` per row) are given, the estimand is the ratio
+``beta = psi / s_bar`` with ``s_bar = sum q s`` (the anchors' convention): the influence
+is ``q (score - beta s) / s_bar`` and leave-one-group-out re-estimates ``s_bar`` without
+the group. Without them every row is taken to receive ``delivered_shift`` (the
+within-state SE convention), which gives the same point estimates.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Literal
+
+import numpy as np
+from scipy.stats import t as student_t
+
+from oxyformer.estimation.influence import normalized_weights
+from oxyformer.estimation.targeting import fit_fluctuation
+from oxyformer.explore.within_state import Z95, compute_state_cluster_inference
+from oxyformer.provenance import require
+
+Likelihood = Literal['identity', 'logistic']
+
+
+def _vector(values: Any, name: str, n: int | None = None) -> np.ndarray:
+    v = np.asarray(values, dtype=np.float64)
+    require(v.ndim == 1 and v.size > 0 and (n is None or v.size == n), f'{name} must be a nonempty aligned vector')
+    require(bool(np.isfinite(v).all()), f'nonfinite {name}')
+    return v
+
+
+def _raw_weights(weights: Any, n: int) -> np.ndarray:
+    w = np.ones(n) if weights is None else _vector(weights, 'weights', n)
+    require(bool((w >= 0).all()) and float(w.sum()) > 0, 'weights must be nonnegative with a positive sum')
+    return w
+
+
+def _labels(values: Any, name: str, n: int) -> np.ndarray:
+    labels = np.asarray(values).astype(str)
+    require(labels.shape == (n,), f'{name} are misaligned')
+    return labels
+
+
+def _shifts(row_shifts: Any, delivered_shift: float, q: np.ndarray) -> tuple[np.ndarray, float]:
+    """Per-row shift ``s`` and ``s_bar = sum q s``; ``row_shifts=None`` gives every row ``delivered_shift``."""
+    require(np.isfinite(delivered_shift) and delivered_shift > 0, 'delivered shift must be positive')
+    if row_shifts is None:
+        return np.full(len(q), float(delivered_shift)), float(delivered_shift)
+    s = _vector(row_shifts, 'row_shifts', len(q))
+    require(bool((s >= 0).all()), 'row shifts must be nonnegative')
+    s_bar = float(q @ s)
+    require(abs(s_bar - delivered_shift) <= 1e-9 * max(1.0, delivered_shift),
+            'delivered shift differs from the weighted mean row shift')
+    return s, s_bar
+
+
+def _group_shares(u: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """``U_g = sum_{i in g} u_i``, ``s_g = U_g^2 / sum U^2`` (0 when the sum is 0), ``s_max`` and ``G_eff``.
+
+    The definitions of ``within_state.compute_conley_inference``, without its distance matrix.
+    """
+    groups, inverse = np.unique(labels, return_inverse=True)
+    U = np.bincount(inverse, weights=u, minlength=len(groups))
+    D = float(np.sum(U ** 2))
+    shares = U ** 2 / D if D > 0 else np.zeros_like(U)
+    concentration = float(np.sum(shares ** 2))
+    return groups, U, shares, float(shares.max()), float(1.0 / concentration) if concentration > 0 else 0.0
+
+
+def cv_tmle_confirmation(
+    y: Any, mu_a: Any, mu_d: Any, r_a: Any, r_d: Any, *, delivered_shift: float, weights: Any = None,
+    likelihood: Likelihood = 'identity', clusters: Any = None, states: Any = None, row_shifts: Any = None,
+    clip_eps: float = 1e-6,
+) -> dict:
+    """Pooled CV-TMLE on frozen OOF nuisances, checked against the one-step estimate.
+
+    ``fit_fluctuation(mu_a, mu_d, r_a, r_d, y, w, likelihood)`` targets ``mu`` along the
+    clever covariate ``r_a`` and evaluates with the shifted covariate ``r_d``; its value
+    ``sum q (mu_d* - y)`` is the CV-TMLE. The one-step reference is
+    ``sum q ((mu_d - mu_a) + (r_a - 1)(y - mu_a))`` on the inputs as given, with
+    ``q = w / sum w`` (``weights`` default 1; nonnegative with a positive sum).
+
+    ``likelihood='logistic'`` needs 0/1 outcomes. Predictions at or beyond 0 or 1 (e.g.
+    a constant binary Q) are clipped into ``[clip_eps, 1 - clip_eps]`` for targeting
+    only and counted; interior predictions are never changed.
+
+    The per-mmHg EIF is ``u = q (score - beta s) / s_bar`` (see the module notes; without
+    ``row_shifts`` it is ``q (score - value) / delivered_shift``, the targeting module's
+    ``influence`` per mmHg). ``clusters`` give ``U_g = sum_{i in g} u_i`` cluster SEs;
+    ``states`` give ``CR1 + t(df_eff - 1)`` intervals from
+    ``within_state.compute_state_cluster_inference`` on ``n u``, with ``df_eff`` capped at
+    the cluster ``G_eff`` when ``clusters`` are given.
+    """
+    require(likelihood in ('identity', 'logistic'), f'unsupported likelihood {likelihood!r}')
+    require(np.isfinite(clip_eps) and 0.0 < clip_eps < 0.5, 'clip_eps must lie in (0, 0.5)')
+    y = _vector(y, 'y')
+    n = len(y)
+    mu_a, mu_d, r_a, r_d = (_vector(v, name, n) for v, name in ((mu_a, 'mu_a'), (mu_d, 'mu_d'),
+                                                               (r_a, 'r_a'), (r_d, 'r_d')))
+    require(bool((r_a >= 0).all() and (r_d >= 0).all()), 'density ratios must be nonnegative')
+    q = normalized_weights(_raw_weights(weights, n), n)
+    s, s_bar = _shifts(row_shifts, delivered_shift, q)
+    target_a, target_d = mu_a, mu_d
+    n_clip_a = n_clip_d = 0
+    if likelihood == 'logistic':
+        require(bool(np.isin(y, (0.0, 1.0)).all()), 'logistic CV-TMLE requires 0/1 outcomes')
+        out_a, out_d = (mu_a <= 0) | (mu_a >= 1), (mu_d <= 0) | (mu_d >= 1)
+        n_clip_a, n_clip_d = int(out_a.sum()), int(out_d.sum())
+        target_a = np.where(out_a, np.clip(mu_a, clip_eps, 1.0 - clip_eps), mu_a)
+        target_d = np.where(out_d, np.clip(mu_d, clip_eps, 1.0 - clip_eps), mu_d)
+    fluct = fit_fluctuation(target_a, target_d, r_a, r_d, y, q, likelihood)
+    psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
+    beta, beta_one = fluct.value / s_bar, psi_one / s_bar
+    u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
+
+    se = ci = g_eff = s_max = None
+    if clusters is not None:
+        _, U, _, s_max, g_eff = _group_shares(u, _labels(clusters, 'clusters', n))
+        se = float(np.sqrt(np.sum(U ** 2)))
+        ci = [beta - Z95 * se, beta + Z95 * se]
+    state_cr1 = None
+    if states is not None:
+        inf = compute_state_cluster_inference(n * u, _labels(states, 'states', n),
+                                              g_eff_df=g_eff if g_eff else None)
+        se_s, t_s = inf['se_state_cr1'], inf['t_crit']
+        state_cr1 = dict(se_state_cr1_per_mmhg=se_s, t_crit_state_cr1=t_s, g_eff_state=inf['g_eff_state'],
+                         df_eff_state=inf['df_eff'], df_source=inf['df_source'], n_states=inf['n_states'],
+                         ci95_state_cr1_t_per_mmhg=None if se_s is None else [beta - t_s * se_s, beta + t_s * se_s])
+    diff = beta - beta_one
+    return dict(likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
+                psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
+                abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,
+                epsilon=float(fluct.epsilon) if np.isfinite(fluct.epsilon) else None,
+                moment=float(fluct.moment), score_gap=float(fluct.score_gap), iterations=int(fluct.iterations),
+                status=fluct.status, n_clipped_mu_a=n_clip_a, n_clipped_mu_d=n_clip_d,
+                se_cluster_per_mmhg=se, ci95_cluster_per_mmhg=ci, g_eff_cluster=g_eff, s_max_cluster=s_max,
+                state_cr1=state_cr1)
+
+
+def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: float, weights: Any = None,
+                              row_shifts: Any = None, top_k: int = 10) -> dict:
+    """Exact weighted leave-one-group-out estimates and group influence shares.
+
+    ``eif_scores`` are row scores ``phi_i`` with ``psi = sum q phi``, ``q = w / W``. For
+    each group ``g`` with total weight ``0 < W_g < W``:
+    ``psi_{-g} = (sum w phi - sum_{i in g} w phi) / (W - W_g)``, divided by the delivered
+    shift (re-estimated without ``g`` when ``row_shifts`` are given; ``None`` when no
+    weighted mover remains). ``U_g = sum_{i in g} q_i (phi_i - beta s_i)`` (``q (phi - psi)``
+    up to scale without ``row_shifts``), ``s_g = U_g^2 / sum_h U_h^2`` and
+    ``G_eff = 1 / sum s_g^2``. At least two groups must carry positive weight.
+    """
+    phi = _vector(eif_scores, 'eif_scores')
+    n = len(phi)
+    labels = _labels(groups, 'groups', n)
+    w = _raw_weights(weights, n)
+    require(isinstance(top_k, (int, np.integer)) and top_k >= 0, 'top_k must be a nonnegative integer')
+    W = float(w.sum())
+    q = w / W
+    s, s_bar = _shifts(row_shifts, delivered_shift, q)
+    psi = float(w @ phi) / W
+    beta = psi / s_bar
+    names, inverse = np.unique(labels, return_inverse=True)
+    W_g = np.bincount(inverse, weights=w, minlength=len(names))
+    active = W_g > 0
+    require(int(active.sum()) >= 2, 'leave-one-group-out needs at least two groups with positive weight')
+    rest = np.where(active, W - W_g, 1.0)
+    psi_minus = (float(w @ phi) - np.bincount(inverse, weights=w * phi, minlength=len(names))) / rest
+    s_minus = (float(w @ s) - np.bincount(inverse, weights=w * s, minlength=len(names))) / rest
+    defined = active & (s_minus > 0)
+    loo = np.where(defined, psi_minus / np.where(defined, s_minus, 1.0), np.nan)
+    _, U, shares, s_max, g_eff = _group_shares(q * (phi - beta * s), labels)
+    n_obs = np.bincount(inverse, minlength=len(names))
+    idx = np.flatnonzero(defined)                  # names are sorted, so argmin/argmax ties go to the first label
+    lo, hi = idx[np.argmin(loo[idx])], idx[np.argmax(loo[idx])]
+    opt = lambda v: None if not np.isfinite(v) else float(v)  # noqa: E731
+    order = sorted(np.flatnonzero(active).tolist(), key=lambda i: (-shares[i], names[i]))[:int(top_k)]
+    return dict(n_groups=int(active.sum()), n_undefined_loo=int((active & ~defined).sum()), full_per_mmhg=beta,
+                min_loo_per_mmhg=float(loo[lo]), max_loo_per_mmhg=float(loo[hi]),
+                min_group=str(names[lo]), max_group=str(names[hi]),
+                sign_flips_on_any_drop=bool(beta != 0 and np.any(loo[idx] * beta < 0)),
+                g_eff=g_eff, s_max=s_max,
+                top_influential=[dict(group=str(names[i]), n_obs=int(n_obs[i]), weight_share=float(W_g[i] / W),
+                                      s_g=float(shares[i]), loo_per_mmhg=opt(loo[i]),
+                                      shift_per_mmhg=opt(loo[i] - beta)) for i in order])
+
+
+def _robustness_value(f: float) -> float:
+    """``0.5 (sqrt(f^4 + 4 f^2) - f^2)`` for ``f > 0``, else 0; stable form ``2 / (1 + sqrt(1 + 4 / f^2))``."""
+    return float(2.0 / (1.0 + np.sqrt(1.0 + 4.0 / f ** 2))) if f > 0 else 0.0
+
+
+def unmeasured_confounding_bounds(
+    estimate_per_mmhg: float, se_per_mmhg: float, *, df: float, alpha: float = 0.05,
+    outcome_residual_sd: float | None = None, delivered_shift_mmhg: float = 1.0,
+    benchmarks: Mapping[str, float] | None = None,
+) -> dict:
+    """Cinelli & Hazlett (2020) robustness values plus an approximate continuous E-value.
+
+    With ``t = |estimate| / se`` and partial Cohen's ``f_q = t / sqrt(df)``:
+
+    * ``rv_q1 = 0.5 (sqrt(f_q^4 + 4 f_q^2) - f_q^2)``: the equal partial ``R^2`` of an
+      unmeasured ``U`` with residual ``A`` and residual ``Y`` that brings the estimate to 0;
+    * ``rv_q1_alpha``: the same for the ``(1 - alpha)`` interval to reach 0, as in
+      ``sensemakr::robustness_value``: ``f_crit = t*_{alpha/2, df-1} / sqrt(df - 1)``,
+      ``f_qa = f_q - f_crit``; ``0`` when ``f_qa <= 0``; the extreme value
+      ``(f_q^2 - f_crit^2) / (1 + f_q^2)`` when ``f_q > 1 / f_crit``; else the formula above
+      at ``f_qa``. ``df`` must exceed 1;
+    * ``r2_ya_given_x = f_q^2 / (1 + f_q^2)`` (partial ``R^2`` of ``A`` with ``Y``): the
+      least ``R^2_{A~U|X}`` that zeroes the estimate when ``U`` explains all residual outcome
+      variance.
+
+    With ``outcome_residual_sd``, ``d = |estimate * delivered_shift| / sd``,
+    ``RR = exp(0.91 d)`` and ``E = RR + sqrt(RR (RR - 1))``; the interval value uses
+    ``max(0, |estimate| - t_crit se)`` with ``t_crit = t_{1 - alpha/2}(df)`` and is 1 when the
+    interval crosses 0. ``benchmarks`` maps an observed covariate-block drop to its
+    alternative estimate per mmHg.
+    """
+    est, se = float(estimate_per_mmhg), float(se_per_mmhg)
+    require(np.isfinite(est), 'estimate must be finite')
+    require(np.isfinite(se) and se > 0, 'standard error must be positive')
+    require(np.isfinite(df) and df > 1, 'degrees of freedom must exceed 1')
+    require(np.isfinite(alpha) and 0 < alpha < 1, 'alpha must lie in (0, 1)')
+    t_stat = abs(est) / se
+    t_crit = float(student_t.ppf(1.0 - alpha / 2.0, df))
+    f_q = t_stat / np.sqrt(df)
+    f_crit = float(student_t.ppf(1.0 - alpha / 2.0, df - 1.0)) / np.sqrt(df - 1.0)
+    f_qa = f_q - f_crit
+    if f_qa > 0 and f_q > 1.0 / f_crit:
+        rv_alpha, rv_alpha_case = float((f_q ** 2 - f_crit ** 2) / (1.0 + f_q ** 2)), 'extreme'
+    else:
+        rv_alpha, rv_alpha_case = _robustness_value(f_qa), 'binding' if f_qa > 0 else 'interval_crosses_zero'
+    e_value = None
+    if outcome_residual_sd is not None:
+        sd, shift = float(outcome_residual_sd), float(delivered_shift_mmhg)
+        require(np.isfinite(sd) and sd > 0, 'outcome residual SD must be positive')
+        require(np.isfinite(shift) and shift > 0, 'delivered shift must be positive')
+
+        def evalue(effect: float) -> float:
+            rr = float(np.exp(0.91 * effect * shift / sd))
+            return float(rr + np.sqrt(rr * (rr - 1.0)))
+        lower = max(0.0, abs(est) - t_crit * se)
+        e_value = dict(method='approximate_continuous_e_value', reference='VanderWeele & Ding (2017)',
+                       outcome_residual_sd=sd, delivered_shift_mmhg=shift, d_point=abs(est) * shift / sd,
+                       e_value_point=evalue(abs(est)), d_ci=lower * shift / sd, e_value_ci=evalue(lower))
+    drops = None
+    if benchmarks is not None:
+        drops = {}
+        for name, alt in benchmarks.items():
+            alt = float(alt)
+            require(np.isfinite(alt), f'benchmark {name} must be finite')
+            drops[str(name)] = dict(alt_estimate_per_mmhg=alt, shift_from_primary_per_mmhg=alt - est,
+                                    abs_shift_over_primary_estimate=abs(alt - est) / abs(est) if est else None)
+    return dict(method='cinelli_hazlett_2020', estimate_per_mmhg=est, se_per_mmhg=se, df=float(df),
+                alpha=float(alpha), t_stat=t_stat, t_crit=t_crit, partial_f=float(f_q), f_crit=float(f_crit),
+                rv_q1=_robustness_value(f_q), rv_q1_alpha=rv_alpha, rv_q1_alpha_case=rv_alpha_case,
+                r2_ya_given_x=float(f_q ** 2 / (1.0 + f_q ** 2)), approximate_continuous_e_value=e_value,
+                observed_block_drops=drops)
+
+
+def bounds_from_inference(estimate_per_mmhg: float, se_cr1: float | None, df_eff: float | None,
+                          se_fallback: float | None, g_eff_fallback: float | None, *, fallback_label: str,
+                          primary_label: str, **kwargs: Any) -> dict | None:
+    """Bounds on the ``CR1`` SE with ``df = df_eff - 1`` when valid, else the fallback SE with ``G_eff - 1``.
+
+    ``None`` when neither gives a positive SE with ``df > 1``.
+    """
+    for se, df, label in ((se_cr1, None if df_eff is None else df_eff - 1.0, primary_label),
+                          (se_fallback, None if g_eff_fallback is None else g_eff_fallback - 1.0, fallback_label)):
+        if se is not None and df is not None and np.isfinite(se) and se > 0 and np.isfinite(df) and df > 1:
+            return dict(unmeasured_confounding_bounds(estimate_per_mmhg, se, df=df, **kwargs), se_source=label)
+    return None

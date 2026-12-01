@@ -569,6 +569,7 @@ class CrossFitResult:
     mu_a: dict[str, np.ndarray] = field(default_factory=dict)
     mu_d: dict[str, np.ndarray] = field(default_factory=dict)
     r_a: dict[str, np.ndarray] = field(default_factory=dict)
+    r_d: dict[str, np.ndarray] = field(default_factory=dict)    # ratio at the shifted point; r_a on non-movers
     platt: dict[str, list[dict]] = field(default_factory=dict)
     folds: list[dict] = field(default_factory=list)
 
@@ -583,11 +584,14 @@ def fit_cross_fitted_within_state(
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     all_states: Sequence[Any] | None = None, log: Callable[[str], None] | None = None,
 ) -> CrossFitResult:
-    """Out-of-fold ``mu_a``, ``mu_d`` and ``r_a`` at every target for each learner.
+    """Out-of-fold ``mu_a``, ``mu_d``, ``r_a`` and ``r_d`` at every target for each learner.
 
     Per outer fold: median imputation and state statistics come from the training
     partition only; Q trains on every training row; g trains on training targets
-    (the target law), pairing each with its shifted copy.
+    (the target law), pairing each with its shifted copy. Each g is fitted once per
+    fold and evaluated on the factual and shifted eval rows together, so ``r_a`` is
+    unchanged and ``r_d`` (the ratio at ``(A + delta, X)``, equal to ``r_a`` for rows
+    that stay) costs no extra fit.
     """
     require(np.isfinite(delta) and delta > 0, 'delta must be positive')
     names = [q.name for q in q_learners] + [g.name for g in g_learners]
@@ -608,7 +612,7 @@ def fit_cross_fitted_within_state(
     for q in q_learners:
         result.mu_a[q.name], result.mu_d[q.name] = np.zeros(n_t), np.zeros(n_t)
     for g in g_learners:
-        result.r_a[g.name], result.platt[g.name] = np.zeros(n_t), []
+        result.r_a[g.name], result.r_d[g.name], result.platt[g.name] = np.zeros(n_t), np.zeros(n_t), []
 
     for fold, (tr, ev) in enumerate(splits):
         started = time.monotonic()
@@ -651,13 +655,15 @@ def fit_cross_fitted_within_state(
             Fg_0 = encode_features_onehot(data.a[tr_t], X_tr_t, data.states[tr_t], stats_t, all_states)
             Fg_1 = encode_features_onehot(a_d[tr_t], X_tr_t, data.states[tr_t], stats_t, all_states)
             Fg_ev = encode_features_onehot(data.a[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
+            Fg_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
         for g in g_learners:
             ratio, diag = fit_platt_calibrated_origin(
-                Fg_0, Fg_1, Fg_ev, data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
+                Fg_0, Fg_1, np.vstack([Fg_ev, Fg_ev_d]), data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
                 ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score,
                 eval_mode=g.eval_mode)
             require(np.isfinite(ratio).all() and (ratio > 0).all(), f'{g.name}: invalid density ratio')
-            result.r_a[g.name][slots] = ratio
+            result.r_a[g.name][slots] = ratio[:len(ev_t)]
+            result.r_d[g.name][slots] = np.where(moved_ev, ratio[len(ev_t):], ratio[:len(ev_t)])
             result.platt[g.name].append(dict(diag, fold=fold))
 
         record['seconds'] = time.monotonic() - started
@@ -900,6 +906,37 @@ def score_within_state_estimate(
 # Orchestration
 # ---------------------------------------------------------------------------
 
+def _robustness_blocks(scored: Mapping[str, Any], y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray,
+                       r_a: np.ndarray, r_d: np.ndarray, moved: np.ndarray, delta: float, counties: np.ndarray,
+                       states: np.ndarray) -> dict:
+    """Robustness diagnostics for one scored estimate (:mod:`oxyformer.explore.robustness`).
+
+    ``cv_tmle``: identity-link CV-TMLE on the same nuisances, with county-clustered and
+    state ``CR1 + t`` inference (fixed delivered shift, as the one-step SEs);
+    ``loo_state`` / ``loo_county``: exact leave-one-group-out re-estimates per delivered
+    mmHg (``None`` with fewer than two groups); ``confounding_bounds``: Cinelli-Hazlett
+    values on the state ``CR1`` SE with ``df_eff - 1``, else the Sp-100 Conley SE with
+    county ``G_eff - 1``, and an approximate E-value on the OOF residual SD.
+    """
+    from oxyformer.explore import robustness    # lazy: robustness imports this module
+
+    delivered = float(scored['delivered_shift_mmhg'])
+    shifts = np.where(moved, float(delta), 0.0)
+    phi = (mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)
+    loo = {key: robustness.leave_one_group_out_audit(phi, groups, delivered_shift=delivered, row_shifts=shifts)
+           if len(np.unique(groups)) >= 2 else None
+           for key, groups in (('loo_state', states), ('loo_county', counties))}
+    o = scored['one_step']
+    residual_sd = float(np.sqrt(np.mean((y - mu_a) ** 2)))
+    bounds = robustness.bounds_from_inference(
+        o['per_mmhg'], o.get('se_state_cr1_per_mmhg'), o.get('state_inference', {}).get('df_eff'),
+        o['se_sp100_per_mmhg'], o['inference']['g_eff'], primary_label='state_cr1', fallback_label='conley_sp100',
+        outcome_residual_sd=residual_sd if residual_sd > 0 else None, delivered_shift_mmhg=delivered)
+    return dict(cv_tmle=robustness.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered,
+                                                        clusters=counties, states=states),
+                confounding_bounds=bounds, **loo)
+
+
 DEFAULT_COMBOS = (
     (PRIMARY_LABEL, 'A6-Q', 'A7-g'),
     ('A6-Q + B0_gbm_origin (g sensitivity)', 'A6-Q', 'B0_gbm_origin'),
@@ -923,6 +960,10 @@ def run_within_state(
     gives the state cluster labels used for state-clustered CR1 inference, allowing no-FE
     comparisons to keep geographic state clustering. The null permutes A within state
     (moved fixed), reuses the outer folds and scores its first Q with its first g.
+
+    Every scored result also carries the robustness diagnostics of
+    :func:`_robustness_blocks`: ``cv_tmle``, ``loo_state``, ``loo_county`` and
+    ``confounding_bounds``.
     """
     require(n_splits >= 2, 'at least two outer folds required')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
@@ -943,6 +984,8 @@ def run_within_state(
         results[label] = score_within_state_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
                                                      fits.fold_ids, c_t, county_locs, delivered, flags,
                                                      moved=data.moved[target], delta=delta, states=s_t)
+        results[label].update(_robustness_blocks(results[label], y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
+                                                 fits.r_d[g], data.moved[target], delta, c_t, s_t))
     null = None
     if null_learners is not None:
         nq, ng = null_learners
@@ -957,6 +1000,9 @@ def run_within_state(
             NULL_LABEL, y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
             null.fold_ids, c_t, county_locs, null_delivered, flags, moved=moved_null[target], delta=delta,
             states=s_t)
+        results[NULL_LABEL].update(_robustness_blocks(
+            results[NULL_LABEL], y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
+            null.r_d[ng[0].name], moved_null[target], delta, c_t, s_t))
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
                 null_delivered_shift=null_delivered if null is not None else None,
                 folds=fits.folds, platt=fits.platt)
@@ -1181,7 +1227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fits, null = outcome['fits'], outcome['null']
     arrays = dict(target_ids=t_ids.astype(str), counties=data.counties[data.target], flags=flags,
                   fold_ids=fits.fold_ids, y=data.y[data.target], moved=data.moved[data.target])
-    for kind in ('mu_a', 'mu_d', 'r_a'):
+    for kind in ('mu_a', 'mu_d', 'r_a', 'r_d'):
         for name, values in getattr(fits, kind).items():
             arrays[f'{kind}__{name}'] = values
         for name, values in (getattr(null, kind).items() if null is not None else ()):

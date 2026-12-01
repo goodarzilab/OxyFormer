@@ -1669,18 +1669,21 @@ def test_explicit_continuous_outcome_may_take_zero_one_values():
 # cycle-4 round 3 regressions: inner folds before resampling; weighted landing ESS
 # ---------------------------------------------------------------------------
 
-def test_weighted_origin_fit_splits_original_clusters_before_resampling():
+@pytest.mark.parametrize('eval_mode', ['inner_ensemble', 'final_refit'])
+def test_weighted_origin_fit_splits_original_clusters_before_resampling(eval_mode):
     """Review counterexample: weights [1e20, 1, 1, 1] over 4 clusters must not collapse the inner cluster groups."""
     args = (np.zeros((4, 1)), np.ones((4, 1)), np.zeros((1, 1)), np.asarray(['a', 'b', 'c', 'd']),
             np.asarray([1e20, 1.0, 1.0, 1.0]))
     for factory, mode in ((lambda s: NoWeightLogit(), 'weighted_resample'),
                           (lambda s: LogisticRegression(max_iter=1000), 'sample_weight')):
-        ratio, diag = an.fit_weighted_platt_calibrated_origin(*args, factory, seed=0, inner_splits=3)
-        assert diag['weighting'] == mode and len(diag['inner_folds']) == 3
+        ratio, diag = an.fit_weighted_platt_calibrated_origin(*args, factory, seed=0, inner_splits=3,
+                                                              eval_mode=eval_mode)
+        assert diag['weighting'] == mode and len(diag['inner_folds']) == 3 and diag['eval_mode'] == eval_mode
         assert diag['n_originals'] == 4 and np.isfinite(ratio).all() and (ratio > 0).all()
-    again, _ = an.fit_weighted_platt_calibrated_origin(*args, lambda s: NoWeightLogit(), seed=0, inner_splits=3)
+    again, _ = an.fit_weighted_platt_calibrated_origin(*args, lambda s: NoWeightLogit(), seed=0, inner_splits=3,
+                                                       eval_mode=eval_mode)
     np.testing.assert_array_equal(again, an.fit_weighted_platt_calibrated_origin(
-        *args, lambda s: NoWeightLogit(), seed=0, inner_splits=3)[0])
+        *args, lambda s: NoWeightLogit(), seed=0, inner_splits=3, eval_mode=eval_mode)[0])
     with pytest.raises(ValueError, match='fewer clusters than inner folds'):
         an.fit_weighted_platt_calibrated_origin(np.zeros((4, 1)), np.ones((4, 1)), np.zeros((1, 1)),
                                                 np.asarray(['a', 'a', 'b', 'b']), np.asarray([5.0, 1, 1, 1]),
