@@ -61,18 +61,19 @@ def _group_codes(values: Any, name: str, n: int) -> tuple[np.ndarray, np.ndarray
     of different types never merge (``1`` and ``'1'`` are two groups). Groups are ordered
     by ``(str(value), type name)``, so all-string labels keep their sorted order. A label
     is ``str(value)`` when all groups have distinct string forms; if any two groups share
-    ``str(value)``, every group is labeled ``'<type>:<repr>'`` so labels are injective.
+    ``str(value)``, every group is labeled ``'<type>:<repr>#<i>'`` (with its unique group
+    index ``i``) so display labels are strictly unique for all Python objects.
     """
     raw = np.asarray(values, dtype=object)
     require(raw.shape == (n,), f'{name} are misaligned')
     keys = [(type(v), v) for v in (x.item() if isinstance(x, np.generic) else x for x in raw.tolist())]
-    unique = sorted(set(keys), key=lambda k: (str(k[1]), k[0].__name__))
+    unique = sorted(set(keys), key=lambda k: (str(k[1]), k[0].__name__, id(k[0])))
     index = {k: i for i, k in enumerate(unique)}
     text = [str(v) for _, v in unique]
     if len(set(text)) == len(text):
         labels = text
     else:
-        labels = [f'{k[0].__name__}:{k[1]!r}' for k in unique]
+        labels = [f'{k[0].__name__}:{k[1]!r}#{i}' for i, k in enumerate(unique)]
     return np.fromiter((index[k] for k in keys), dtype=np.int64, count=n), np.asarray(labels, dtype=object)
 
 

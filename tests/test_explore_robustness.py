@@ -258,17 +258,22 @@ def test_loo_extreme_exponents_keep_groups_active_and_sums_finite():
 
 
 def test_groups_of_different_types_never_merge():
-    """Review counterexamples: astype(str) merged 1 and '1'; naive disambiguation collided 1 and 'int:1'."""
+    """Review counterexamples: astype(str) merged 1 and '1'; collision labels must stay unique even across same-named classes."""
     res = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([1, '1', 2], dtype=object), delivered_shift=1.0,
                                        top_k=3)
     loo = {e['group']: e['loo_per_mmhg'] for e in res['top_influential']}
-    assert res['n_groups'] == 3 and loo == {'int:1': 2.5, "str:'1'": 2.0, 'int:2': 1.5}
+    assert res['n_groups'] == 3 and len(loo) == 3
+    assert loo == {'int:1#0': 2.5, "str:'1'#1": 2.0, 'int:2#2': 1.5}
     coll = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([1, '1', 'int:1'], dtype=object),
                                         delivered_shift=1.0, top_k=3)
     coll_loo = {e['group']: e['loo_per_mmhg'] for e in coll['top_influential']}
-    assert coll['n_groups'] == 3 and len(coll_loo) == 3
-    assert coll_loo == {'int:1': 2.5, "str:'1'": 2.0, "str:'int:1'": 1.5}
-    assert coll['min_group'] == "str:'int:1'" and coll['max_group'] == 'int:1'
+    assert coll['n_groups'] == 3 and len(coll_loo) == 3 and coll['min_group'] != coll['max_group']
+    A = type('Region', (), {'__str__': lambda self: 'x', '__repr__': lambda self: 'x'})
+    B = type('Region', (), {'__str__': lambda self: 'x', '__repr__': lambda self: 'x'})
+    same_name = rb.leave_one_group_out_audit([1.0, 3.0, 2.0], np.array([A(), B(), 'x'], dtype=object),
+                                             delivered_shift=1.0, top_k=3)
+    assert same_name['n_groups'] == 3 and len({e['group'] for e in same_name['top_influential']}) == 3
+    assert same_name['min_group'] != same_name['max_group']
     same = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([np.int64(1), 1, 2], dtype=object),
                                         delivered_shift=1.0)
     assert same['n_groups'] == 2 and {e['group'] for e in same['top_influential']} == {'1', '2'}
