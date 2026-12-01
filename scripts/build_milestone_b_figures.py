@@ -676,7 +676,7 @@ def build_fig4() -> None:
         ax_c.axvline(full_u, color=BLUE, ls=":", lw=1.1)
         top_s = loo_st["top_influential"][:8]
         y_c = np.arange(len(top_s))[::-1]
-        xmax_c = max([full_u] + [x["loo_per_mmhg"] for x in top_s])
+        xmax_c = max([0.0, full_u] + [x["loo_per_mmhg"] for x in top_s])
         xmin_c = min([-0.004, full_u - 0.006] + [x["loo_per_mmhg"] - 0.006 for x in top_s])
         for idx, item in enumerate(top_s):
             st = item["group"]
