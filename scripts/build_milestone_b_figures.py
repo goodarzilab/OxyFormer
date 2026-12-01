@@ -552,11 +552,11 @@ def build_fig3() -> None:
         n_states_b = by_name["lung_within_state_d2_c2"]["results"][P_LBL]["loo_state"]["n_groups"]
         n_flips_b = sum(1 for sp, *_ in specs_b if by_name[sp]["results"][P_LBL]["loo_state"]["sign_flips_on_any_drop"])
         rows.append(_row("B", "loo_summary", "annotation", "lung_specs_sign_flips", "annotation", str(n_flips_b), "count", f"{n_states_b}-state LOO sign flips across plotted specs"))
-        lo_3b = min(-2.35,
+        lo_3b = min(-2.35, prim_est - 0.15,
                     min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_b) - 0.15,
                     min(by_name[sp]["results"][P_LBL]["loo_state"]["min_loo_per_mmhg"] for sp, *_ in specs_b) - 0.15,
                     r_null["ci95_sp100_per_mmhg"][0] - 0.15)
-        hi_3b = max(1.15,
+        hi_3b = max(1.15, prim_est + 0.35,
                     max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_b) + 0.35,
                     max(by_name[sp]["results"][P_LBL]["loo_state"]["max_loo_per_mmhg"] for sp, *_ in specs_b) + 0.35,
                     r_null["ci95_sp100_per_mmhg"][1] + 0.35)
@@ -677,7 +677,7 @@ def build_fig4() -> None:
         top_s = loo_st["top_influential"][:8]
         y_c = np.arange(len(top_s))[::-1]
         xmax_c = max([full_u] + [x["loo_per_mmhg"] for x in top_s])
-        xmin_c = min([-0.004] + [x["loo_per_mmhg"] - 0.006 for x in top_s])
+        xmin_c = min([-0.004, full_u - 0.006] + [x["loo_per_mmhg"] - 0.006 for x in top_s])
         for idx, item in enumerate(top_s):
             st = item["group"]
             abbr = STATE_ABBR.get(st, st)
