@@ -123,12 +123,13 @@ def build_fig1() -> None:
                 se = np.array([r["models"][m]["se"][se_key] for r in ok_recs], dtype=float)
                 crit = (np.array([r["models"][m]["crit"]["state_cr1_t"] for r in ok_recs], dtype=float)
                         if se_key == "state_cr1_t" else np.full(n_ok, 1.95996398454))
-                cov = int(np.sum(np.abs(est - psi_vec) <= crit * se)) if n_ok > 0 else 0
-                lb95 = float(beta_dist.ppf(0.05, cov, n_ok - cov + 1)) if cov > 0 else 0.0
+                cov_n = int(np.sum(np.abs(est - psi_vec) <= crit * se)) if n_ok > 0 else 0
+                cov_prop = cov_n / n_ok if n_ok > 0 else None
+                lb95 = (float(beta_dist.ppf(0.05, cov_n, n_ok - cov_n + 1)) if cov_n > 0 else 0.0) if n_ok > 0 else None
                 se_sd = float(np.mean(se)) / sd if (n_ok > 1 and sd > 0) else None
                 stats[sc][(m, se_key)] = dict(
                     n=n_ok, n_total=n_total, n_fail=n_fail, fail_ub95=fail_ub95,
-                    cov=cov / n_ok if n_ok else 0.0, lb95=lb95,
+                    cov=cov_prop, lb95=lb95,
                     se_sd=se_sd, bias_sd=bias_sd, psi0=psi0,
                     is_null=bool(n_ok > 0 and np.all(np.abs(psi_vec) < 1e-12)),
                 )
@@ -186,12 +187,12 @@ def build_fig1() -> None:
             n_ok_sc = 0
             for sc_key, _ in scenarios:
                 s_val = stats[sc_key][(m_name, sk_name)]
-                ok_cov = s_val["lb95"] >= 0.925
+                ok_cov = s_val["lb95"] is not None and s_val["lb95"] >= 0.925
                 ok_se = s_val["se_sd"] is not None and 0.90 <= s_val["se_sd"] <= 1.10
                 ok_bias = s_val["bias_sd"] is not None and s_val["bias_sd"] <= 0.10
                 ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n_total"] >= 1000 and s_val["n"] > 1
                 ok_null = True
-                if s_val["is_null"]:
+                if s_val["is_null"] and s_val["cov"] is not None:
                     rej = int(round((1.0 - s_val["cov"]) * s_val["n"]))
                     ub95 = float(beta_dist.ppf(0.95, rej + 1, s_val["n"] - rej)) if rej < s_val["n"] else 1.0
                     ok_null = ub95 <= 0.075
@@ -211,19 +212,29 @@ def build_fig1() -> None:
         ]
         y_base = np.arange(len(scenarios))[::-1]
         for m, sk, label, col, mk, off in series_b:
+            labeled = False
             for idx, (sc, _) in enumerate(scenarios):
                 s = stats[sc][(m, sk)]
                 y = y_base[idx] + off
-                ax_b.plot([s["lb95"], s["cov"]], [y, y], color=col, lw=1.6, zorder=2)
-                ax_b.scatter([s["cov"]], [y], color=col, marker=mk, s=28, zorder=3,
-                             label=label if idx == 0 else None)
-                if m == "A6+A7" and sk == "state_cr1_t":
-                    ax_b.text(s["cov"] + 0.004, y, f"{s['cov']*100:.1f}%", fontsize=6.8,
-                              color=BLUE, fontweight="bold", va="center", ha="left")
-                rows.append(_row("B", label, "summary", sc, "mean", f"{s['cov']:.4f}", "proportion", "empirical 95% coverage"))
-                rows.append(_row("B", label, "interval", sc, "ci_low", f"{s['lb95']:.4f}", "proportion", "one-sided 95% Clopper-Pearson LB95"))
-                rows.append(_row("B", label, "summary", sc, "n", s["n"], "repetitions", "fresh independent reps"))
-        all_cov_lo = min(stats[sc][(m, sk)]["lb95"] for sc, _ in scenarios for m, sk, *_ in series_b)
+                if s["cov"] is not None and s["lb95"] is not None:
+                    ax_b.plot([s["lb95"], s["cov"]], [y, y], color=col, lw=1.6, zorder=2)
+                    ax_b.scatter([s["cov"]], [y], color=col, marker=mk, s=28, zorder=3,
+                                 label=label if not labeled else None)
+                    labeled = True
+                    if m == "A6+A7" and sk == "state_cr1_t":
+                        ax_b.text(s["cov"] + 0.004, y, f"{s['cov']*100:.1f}%", fontsize=6.8,
+                                  color=BLUE, fontweight="bold", va="center", ha="left")
+                    rows.append(_row("B", label, "summary", sc, "mean", f"{s['cov']:.4f}", "proportion", "empirical 95% coverage"))
+                    rows.append(_row("B", label, "interval", sc, "ci_low", f"{s['lb95']:.4f}", "proportion", "one-sided 95% Clopper-Pearson LB95"))
+                else:
+                    rows.append(_row("B", label, "summary", sc, "mean", None, "proportion", "missing"))
+                    rows.append(_row("B", label, "interval", sc, "ci_low", None, "proportion", "missing"))
+                rows.append(_row("B", label, "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
+            if not labeled:
+                ax_b.scatter([], [], color=col, marker=mk, s=28, label=label)
+        cov_los = [stats[sc][(m, sk)]["lb95"] for sc, _ in scenarios for m, sk, *_ in series_b
+                   if stats[sc][(m, sk)]["lb95"] is not None]
+        all_cov_lo = min(cov_los) if cov_los else 0.845
         ax_b.set_yticks(y_base)
         ax_b.set_yticklabels([lbl for _, lbl in scenarios])
         ax_b.set_xlim(min(0.845, all_cov_lo - 0.015), 1.018)
