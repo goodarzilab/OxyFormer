@@ -212,6 +212,19 @@ def test_loo_sign_flip_ties_zero_weight_groups_and_rejections():
     assert next(e for e in stays['top_influential'] if e['group'] == 'c')['loo_per_mmhg'] is None
 
 
+def test_loo_never_cancels_when_weights_span_many_orders_of_magnitude():
+    """Review counterexample: scores [2, 3], weights [1e20, 1]; W - W_a == 0.0 made group a's LOO undefined."""
+    res = rb.leave_one_group_out_audit([2.0, 3.0], ['a', 'b'], delivered_shift=1.0, weights=[1e20, 1.0], top_k=2)
+    loo = {e['group']: e['loo_per_mmhg'] for e in res['top_influential']}
+    assert res['n_undefined_loo'] == 0 and loo == {'a': 3.0, 'b': 2.0}
+    assert (res['min_group'], res['min_loo_per_mmhg']) == ('b', 2.0)
+    assert (res['max_group'], res['max_loo_per_mmhg']) == ('a', 3.0)
+    moved = rb.leave_one_group_out_audit([2.0, 3.0, 5.0], ['a', 'b', 'b'], delivered_shift=1e20 / (1e20 + 2),
+                                         weights=[1e20, 1.0, 1.0], row_shifts=[1.0, 0.0, 0.0])
+    assert moved['n_undefined_loo'] == 1                                  # dropping a leaves no mover, exactly
+    assert rb._all_but_one(np.asarray([1e20, 1.0, 1e-20])).tolist() == [1.0 + 1e-20, 1e20, 1e20 + 1.0]
+
+
 # ---------------------------------------------------------------------------
 # unmeasured_confounding_bounds
 # ---------------------------------------------------------------------------
@@ -263,6 +276,25 @@ def test_confounding_e_values_and_observed_block_benchmarks():
     assert rb.unmeasured_confounding_bounds(est, se, df=df)['approximate_continuous_e_value'] is None
     with pytest.raises(ContractError, match='residual SD'):
         rb.unmeasured_confounding_bounds(est, se, df=df, outcome_residual_sd=0.0)
+
+
+def test_e_value_overflow_stays_finite_and_json_safe():
+    """Review counterexample: d = 1000 gives exp(910) = inf, which strict JSON rejects."""
+    res = rb.unmeasured_confounding_bounds(1.0, 0.1, df=10, outcome_residual_sd=0.001)
+    json.dumps(res, allow_nan=False)
+    ev = res['approximate_continuous_e_value']
+    assert ev['e_value_overflowed'] is True and ev['e_value_point'] is None      # log E = 910.7: beyond float64
+    assert ev['e_value_ci'] == pytest.approx(np.exp(ev['log_e_value_ci']), rel=1e-13)  # log E = 707.9: finite
+    log_rr = 0.91 * 1000.0
+    assert ev['log_e_value_point'] == pytest.approx(log_rr + np.log(2.0), rel=1e-15)   # sqrt(1 - e^-910) == 1
+    lower = 1.0 - student_t.ppf(0.975, 10) * 0.1
+    assert ev['log_e_value_ci'] == pytest.approx(0.91 * lower * 1000.0 + np.log(2.0), rel=1e-15)
+    small = rb.unmeasured_confounding_bounds(0.3, 0.1, df=40, outcome_residual_sd=2.0)['approximate_continuous_e_value']
+    assert small['e_value_overflowed'] is False
+    assert small['e_value_point'] == pytest.approx(np.exp(small['log_e_value_point']), rel=1e-14)
+    edge = rb.unmeasured_confounding_bounds(1.0, 0.1, df=10, outcome_residual_sd=0.91 / 709.5)
+    assert edge['approximate_continuous_e_value']['e_value_point'] is None      # RR finite, E = ~2 RR is not
+    json.dumps(edge, allow_nan=False)
 
 
 def test_bounds_from_inference_prefers_cr1_then_falls_back():

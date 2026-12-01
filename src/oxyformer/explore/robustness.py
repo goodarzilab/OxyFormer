@@ -84,6 +84,18 @@ def _group_shares(u: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.nda
     return groups, U, shares, float(shares.max()), float(1.0 / concentration) if concentration > 0 else 0.0
 
 
+def _all_but_one(totals: np.ndarray) -> np.ndarray:
+    """``sum_{h != g} totals_h`` for every ``g`` as ``prefix[g] + suffix[g + 1]``, without subtraction.
+
+    ``total - totals_g`` cancels catastrophically when the totals span many orders of
+    magnitude (``1e20 + 1 - 1e20 == 0``); the prefix and suffix sums never subtract.
+    """
+    zero = np.zeros(1)
+    prefix = np.concatenate([zero, np.cumsum(totals)[:-1]])
+    suffix = np.concatenate([np.cumsum(totals[::-1])[::-1][1:], zero])
+    return prefix + suffix
+
+
 def cv_tmle_confirmation(
     y: Any, mu_a: Any, mu_d: Any, r_a: Any, r_d: Any, *, delivered_shift: float, weights: Any = None,
     likelihood: Likelihood = 'identity', clusters: Any = None, states: Any = None, row_shifts: Any = None,
@@ -160,11 +172,13 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
 
     ``eif_scores`` are row scores ``phi_i`` with ``psi = sum q phi``, ``q = w / W``. For
     each group ``g`` with total weight ``0 < W_g < W``:
-    ``psi_{-g} = (sum w phi - sum_{i in g} w phi) / (W - W_g)``, divided by the delivered
+    ``psi_{-g} = sum_{h != g} (sum_{i in h} w phi) / sum_{h != g} W_h``, divided by the delivered
     shift (re-estimated without ``g`` when ``row_shifts`` are given; ``None`` when no
     weighted mover remains). ``U_g = sum_{i in g} q_i (phi_i - beta s_i)`` (``q (phi - psi)``
     up to scale without ``row_shifts``), ``s_g = U_g^2 / sum_h U_h^2`` and
-    ``G_eff = 1 / sum s_g^2``. At least two groups must carry positive weight.
+    ``G_eff = 1 / sum s_g^2``. At least two groups must carry positive weight. The
+    remaining-group sums use :func:`_all_but_one`, so weights spanning many orders of
+    magnitude never cancel to a spurious zero.
     """
     phi = _vector(eif_scores, 'eif_scores')
     n = len(phi)
@@ -180,9 +194,9 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     W_g = np.bincount(inverse, weights=w, minlength=len(names))
     active = W_g > 0
     require(int(active.sum()) >= 2, 'leave-one-group-out needs at least two groups with positive weight')
-    rest = np.where(active, W - W_g, 1.0)
-    psi_minus = (float(w @ phi) - np.bincount(inverse, weights=w * phi, minlength=len(names))) / rest
-    s_minus = (float(w @ s) - np.bincount(inverse, weights=w * s, minlength=len(names))) / rest
+    rest = _all_but_one(W_g)                       # > 0 for every group: at least two groups carry weight
+    psi_minus = _all_but_one(np.bincount(inverse, weights=w * phi, minlength=len(names))) / rest
+    s_minus = _all_but_one(np.bincount(inverse, weights=w * s, minlength=len(names))) / rest
     defined = active & (s_minus > 0)
     loo = np.where(defined, psi_minus / np.where(defined, s_minus, 1.0), np.nan)
     _, U, shares, s_max, g_eff = _group_shares(q * (phi - beta * s), labels)
@@ -204,6 +218,19 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
 def _robustness_value(f: float) -> float:
     """``0.5 (sqrt(f^4 + 4 f^2) - f^2)`` for ``f > 0``, else 0; stable form ``2 / (1 + sqrt(1 + 4 / f^2))``."""
     return float(2.0 / (1.0 + np.sqrt(1.0 + 4.0 / f ** 2))) if f > 0 else 0.0
+
+
+_LOG_FLOAT_MAX = float(np.log(np.finfo(np.float64).max))
+
+
+def _log_e_value(log_rr: float) -> float:
+    """``log(RR + sqrt(RR (RR - 1)))`` for ``RR = exp(log_rr) >= 1``, without forming ``RR``."""
+    return float(log_rr + np.log1p(np.sqrt(max(0.0, -np.expm1(-log_rr)))))
+
+
+def _exp_or_none(log_value: float) -> float | None:
+    """``exp(log_value)``, or ``None`` when it would overflow float64."""
+    return float(np.exp(log_value)) if log_value < _LOG_FLOAT_MAX else None
 
 
 def unmeasured_confounding_bounds(
@@ -229,7 +256,10 @@ def unmeasured_confounding_bounds(
     With ``outcome_residual_sd``, ``d = |estimate * delivered_shift| / sd``,
     ``RR = exp(0.91 d)`` and ``E = RR + sqrt(RR (RR - 1))``; the interval value uses
     ``max(0, |estimate| - t_crit se)`` with ``t_crit = t_{1 - alpha/2}(df)`` and is 1 when the
-    interval crosses 0. ``benchmarks`` maps an observed covariate-block drop to its
+    interval crosses 0. E-values are computed in log space,
+    ``log E = log RR + log1p(sqrt(-expm1(-log RR)))``; an E-value beyond float64 is ``None``
+    with ``e_value_overflowed=True`` and its finite ``log_e_value_*`` kept, so every
+    returned float is finite. ``benchmarks`` maps an observed covariate-block drop to its
     alternative estimate per mmHg.
     """
     est, se = float(estimate_per_mmhg), float(se_per_mmhg)
@@ -238,6 +268,7 @@ def unmeasured_confounding_bounds(
     require(np.isfinite(df) and df > 1, 'degrees of freedom must exceed 1')
     require(np.isfinite(alpha) and 0 < alpha < 1, 'alpha must lie in (0, 1)')
     t_stat = abs(est) / se
+    require(np.isfinite(t_stat), 'estimate / se overflows float64')
     t_crit = float(student_t.ppf(1.0 - alpha / 2.0, df))
     f_q = t_stat / np.sqrt(df)
     f_crit = float(student_t.ppf(1.0 - alpha / 2.0, df - 1.0)) / np.sqrt(df - 1.0)
@@ -252,13 +283,16 @@ def unmeasured_confounding_bounds(
         require(np.isfinite(sd) and sd > 0, 'outcome residual SD must be positive')
         require(np.isfinite(shift) and shift > 0, 'delivered shift must be positive')
 
-        def evalue(effect: float) -> float:
-            rr = float(np.exp(0.91 * effect * shift / sd))
-            return float(rr + np.sqrt(rr * (rr - 1.0)))
+        d_point = abs(est) * shift / sd
+        require(np.isfinite(d_point), 'standardised effect overflows float64')
         lower = max(0.0, abs(est) - t_crit * se)
+        d_ci = lower * shift / sd
+        log_point, log_ci = _log_e_value(0.91 * d_point), _log_e_value(0.91 * d_ci)
+        point, ci = _exp_or_none(log_point), _exp_or_none(log_ci)
         e_value = dict(method='approximate_continuous_e_value', reference='VanderWeele & Ding (2017)',
-                       outcome_residual_sd=sd, delivered_shift_mmhg=shift, d_point=abs(est) * shift / sd,
-                       e_value_point=evalue(abs(est)), d_ci=lower * shift / sd, e_value_ci=evalue(lower))
+                       outcome_residual_sd=sd, delivered_shift_mmhg=shift, d_point=d_point, e_value_point=point,
+                       log_e_value_point=log_point, d_ci=d_ci, e_value_ci=ci, log_e_value_ci=log_ci,
+                       e_value_overflowed=point is None or ci is None)
     drops = None
     if benchmarks is not None:
         drops = {}
