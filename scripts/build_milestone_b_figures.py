@@ -7,8 +7,10 @@ Every numerical value plotted is loaded directly from verified Suite B (3ea25a1,
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -19,21 +21,44 @@ from matplotlib.patches import FancyBboxPatch
 import numpy as np
 from scipy.stats import beta as beta_dist
 
-CONVEY_SCRIPTS = Path("/mnt/weka/home/hgoodarzi/convey/skills/convey-figure/scripts")
-sys.path.insert(0, str(CONVEY_SCRIPTS))
-import arc_style as arc
-import export_figure as exp_fig
+DEFAULT_CONVEY_CANDIDATES = (
+    Path.home() / ".agents/skills/convey-figure/scripts",
+    Path.home() / ".claude/skills/convey-figure/scripts",
+    Path.home() / "convey/skills/convey-figure/scripts",
+)
+arc = None
+exp_fig = None
+BLUE = BLUE_MID = TEAL = GREEN = ORANGE = AMBER = SLATE = SLATE_LT = INK = GREY_LINE = ""
 
-BLUE = arc.ARC_PALETTE["focal_blue"][0]         # #00589D
-BLUE_MID = arc.ARC_PALETTE["focal_blue"][1]     # #0072B2
-TEAL = arc.ARC_PALETTE["secondary_teal_green"][0]  # #009E73
-GREEN = arc.ARC_PALETTE["secondary_teal_green"][1] # #066839
-ORANGE = arc.ARC_PALETTE["warm_accent"][0]      # #D55E00
-AMBER = arc.ARC_PALETTE["warm_accent"][1]       # #FAA51A
-SLATE = arc.ARC_PALETTE["muted_baselines"][0]   # #969696
-SLATE_LT = arc.ARC_PALETTE["muted_baselines"][1] # #BDBFC1
-INK = arc.ARC_PALETTE["primary_ink"]            # #231F20
-GREY_LINE = arc.ARC_PALETTE["connector_grey"]   # #929497
+
+def _load_convey_modules(convey_scripts: Path | None = None) -> None:
+    """Resolve convey-figure scripts via CLI flag, env var, PYTHONPATH, or standard skill paths."""
+    global arc, exp_fig, BLUE, BLUE_MID, TEAL, GREEN, ORANGE, AMBER, SLATE, SLATE_LT, INK, GREY_LINE
+    if arc is not None and exp_fig is not None:
+        return
+    env_path = os.environ.get("CONVEY_FIGURE_SCRIPTS")
+    candidates = []
+    if convey_scripts is not None:
+        candidates.append(Path(convey_scripts))
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.extend(DEFAULT_CONVEY_CANDIDATES)
+    for cand in candidates:
+        if cand.is_dir() and str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
+    import arc_style as _arc
+    import export_figure as _exp_fig
+    arc, exp_fig = _arc, _exp_fig
+    BLUE = arc.ARC_PALETTE["focal_blue"][0]
+    BLUE_MID = arc.ARC_PALETTE["focal_blue"][1]
+    TEAL = arc.ARC_PALETTE["secondary_teal_green"][0]
+    GREEN = arc.ARC_PALETTE["secondary_teal_green"][1]
+    ORANGE = arc.ARC_PALETTE["warm_accent"][0]
+    AMBER = arc.ARC_PALETTE["warm_accent"][1]
+    SLATE = arc.ARC_PALETTE["muted_baselines"][0]
+    SLATE_LT = arc.ARC_PALETTE["muted_baselines"][1]
+    INK = arc.ARC_PALETTE["primary_ink"]
+    GREY_LINE = arc.ARC_PALETTE["connector_grey"]
 
 SUITE_B_DIR = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/suite-b-2026-11-28/cert_3ea25a1_4x1000")
 MA_DIR = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/milestone-a-2026-12-01")
@@ -102,6 +127,7 @@ def _save_and_export(fig: plt.Figure, stem: Path, rows: list[dict], panels: tupl
 # Figure 1: Architecture schematic + Pre-registered Suite B (4x1,000) calibration
 # ---------------------------------------------------------------------------
 def build_fig1() -> None:
+    _load_convey_modules()
     scenarios = [
         ("SB1_null_spatial", "SB1: Null\n(150 km GP)"),
         ("SB2_nonlinear_interact", "SB2: Nonlinear\ninteraction"),
@@ -300,6 +326,7 @@ def build_fig1() -> None:
 # Figure 2: Multi-country biological & perinatal anchors (Peru, Colombia, Ecuador)
 # ---------------------------------------------------------------------------
 def build_fig2() -> None:
+    _load_convey_modules()
     peru = json.load(open(MA_DIR / "peru_run_179519/peru_endes_milestone_a.json"))
     ecu_bw = json.load(open(MA_DIR / "ecuador_run_179523/ecuador_inec_peso_g_milestone_a.json"))
     ecu_lbw = json.load(open(MA_DIR / "ecuador_run_179523/ecuador_inec_lbw_milestone_a.json"))
@@ -461,6 +488,7 @@ def build_fig2() -> None:
 # Figure 3: Exploratory US County Lung Cancer & Built-In Control Cancers
 # ---------------------------------------------------------------------------
 def build_fig3() -> None:
+    _load_convey_modules()
     ul = json.load(open(MA_DIR / "us_lung_run_179525/us_lung_milestone_a.json"))
     by_name = {r["spec"]["name"]: r for r in ul["runs"]}
     P_LBL = "A6-Q + A7-g (primary TabICLv2)"
@@ -503,7 +531,8 @@ def build_fig3() -> None:
             y = y_a[idx]
             if ci_st is not None:
                 st_lo, st_hi = max(ci_st[0], clip_lo_3a), min(ci_st[1], clip_hi_3a)
-                ax_a.plot([st_lo, st_hi], [y, y], color=arc.tint(col, 0.55), lw=1.3, zorder=2)
+                if st_lo <= st_hi:
+                    ax_a.plot([st_lo, st_hi], [y, y], color=arc.tint(col, 0.55), lw=1.3, zorder=2)
                 if ci_st[0] < clip_lo_3a:
                     ax_a.scatter([clip_lo_3a], [y], color=arc.tint(col, 0.35), marker="<", s=16, zorder=3)
                 if ci_st[1] > clip_hi_3a:
@@ -593,6 +622,7 @@ def build_fig3() -> None:
 # Figure 4: Certified USALEEP Readout, Influence Concentration & LOO Diagnostics
 # ---------------------------------------------------------------------------
 def build_fig4() -> None:
+    _load_convey_modules()
     u_unit = json.load(open(MA_DIR / "usaleep_run_179517/usaleep_unit_scale/usaleep_within_state_d2_c2.json"))
     u_exact = json.load(open(MA_DIR / "usaleep_run_179517/usaleep_exact/usaleep_within_state_d2_c2.json"))
     P_LBL = "A6-Q + A7-g (primary TabICLv2)"
@@ -725,13 +755,14 @@ def build_fig4() -> None:
 
 
 if __name__ == "__main__":
-    import argparse
-
     ap = argparse.ArgumentParser(description="Build OxyFormer v2 Milestone B publication figures (PDF, EPS, TSV, PNG).")
     ap.add_argument("--suite-b-dir", type=Path, default=SUITE_B_DIR)
     ap.add_argument("--milestone-a-dir", type=Path, default=MA_DIR)
     ap.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[1] / "docs/manuscript/figures")
+    ap.add_argument("--convey-scripts", type=Path, default=None,
+                    help="Path to convey-figure/scripts directory (also honors CONVEY_FIGURE_SCRIPTS and PYTHONPATH).")
     args = ap.parse_args()
+    _load_convey_modules(args.convey_scripts)
     SUITE_B_DIR = args.suite_b_dir
     MA_DIR = args.milestone_a_dir
     OUT_DIR = args.out_dir
