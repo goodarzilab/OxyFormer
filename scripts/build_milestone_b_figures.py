@@ -172,21 +172,26 @@ def build_fig1() -> None:
         ax_b.text(0.927, 3.48, "LB95 >= 0.925", fontsize=6.5, color=ORANGE, va="top", ha="left")
         ax_b.text(0.952, -0.48, "0.95", fontsize=6.5, color=SLATE, va="bottom", ha="left")
 
-        # Compute pass/fail counts dynamically from the loaded Suite B stats
+        # Compute pass/fail counts dynamically against all locked release gates
         def _pass_count(m_name: str, sk_name: str) -> int:
             n_ok = 0
             for sc_key, _ in scenarios:
                 s_val = stats[sc_key][(m_name, sk_name)]
                 ok_cov = s_val["lb95"] >= 0.925
                 ok_se = 0.90 <= s_val["se_sd"] <= 1.10
-                ok_bias = s_val["bias_sd"] <= 0.20
-                if ok_cov and ok_se and ok_bias:
+                ok_bias = s_val["bias_sd"] <= 0.10
+                ok_null = True
+                if abs(s_val["psi0"]) < 1e-12:
+                    rej = int(round((1.0 - s_val["cov"]) * s_val["n"]))
+                    ub95 = float(beta_dist.ppf(0.95, rej + 1, s_val["n"] - rej)) if rej < s_val["n"] else 1.0
+                    ok_null = ub95 <= 0.075
+                if ok_cov and ok_se and ok_bias and ok_null:
                     n_ok += 1
             return n_ok
 
         def _verdict_tag(m_name: str, sk_name: str) -> str:
             k = _pass_count(m_name, sk_name)
-            return f"{k}/{len(scenarios)} {'PASS' if k > 0 else 'FAIL'}"
+            return f"{k}/{len(scenarios)} {'PASS' if k == len(scenarios) else 'FAIL'}"
 
         series_b = [
             ("A6+A7", "state_cr1_t", f"A6+A7 certified (state CR1+t, {_verdict_tag('A6+A7', 'state_cr1_t')})", BLUE, "o", +0.20),
@@ -208,9 +213,10 @@ def build_fig1() -> None:
                 rows.append(_row("B", label, "summary", sc, "mean", f"{s['cov']:.4f}", "proportion", "empirical 95% coverage"))
                 rows.append(_row("B", label, "interval", sc, "ci_low", f"{s['lb95']:.4f}", "proportion", "one-sided 95% Clopper-Pearson LB95"))
                 rows.append(_row("B", label, "summary", sc, "n", s["n"], "repetitions", "fresh independent reps"))
+        all_cov_lo = min(stats[sc][(m, sk)]["lb95"] for sc, _ in scenarios for m, sk, *_ in series_b)
         ax_b.set_yticks(y_base)
         ax_b.set_yticklabels([lbl for _, lbl in scenarios])
-        ax_b.set_xlim(0.845, 1.018)
+        ax_b.set_xlim(min(0.845, all_cov_lo - 0.015), 1.018)
         ax_b.set_ylim(-0.55, 3.58)
         ax_b.set_xlabel("Empirical 95% coverage (whisker = LB95)")
 
@@ -239,9 +245,10 @@ def build_fig1() -> None:
                               fontsize=6.3, color=BLUE, va="center", ha="left")
                 rows.append(_row("C", label, "summary", sc, "mean", f"{s['se_sd']:.4f}", "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
                 rows.append(_row("C", label, "summary", sc, "n", s["n"], "repetitions", "fresh independent reps"))
+        all_se_vals = [stats[sc][(m, sk)]["se_sd"] for sc, _ in scenarios for m, sk, *_ in series_c]
         ax_c.set_yticks(y_base)
         ax_c.set_yticklabels(["SB1", "SB2", "SB3", "SB4"])
-        ax_c.set_xlim(0.75, 1.36)
+        ax_c.set_xlim(min(0.75, min(all_se_vals) - 0.04), max(1.36, max(all_se_vals) + 0.24))
         ax_c.set_ylim(-0.55, 3.58)
         ax_c.set_xlabel("Mean estimated SE / empirical SD")
 
@@ -302,9 +309,18 @@ def build_fig2() -> None:
             rows.append(_row("A", lbl, "interval", "peru_hb", "ci_low", f"{ci_cl[0]:.5f}", "g/dL/mmHg", "PSU cluster 95% CI"))
             rows.append(_row("A", lbl, "interval", "peru_hb", "ci_high", f"{ci_cl[1]:.5f}", "g/dL/mmHg", "PSU cluster 95% CI"))
             rows.append(_row("A", lbl, "summary", "peru_hb", "n", peru["n_targets"], "children", f"{peru['n_clusters']} PSUs, {peru['n_strata']} depts"))
+        lo_a, hi_a = -0.022, 0.075
+        for _, rec, _, _, show_str in items_a:
+            o = rec["one_step"]
+            lo_a = min(lo_a, o["per_mmhg"] - 1.96 * o["se_cluster_per_mmhg"] - 0.005)
+            hi_a = max(hi_a, o["per_mmhg"] + 1.96 * o["se_cluster_per_mmhg"] + 0.018)
+            ci_st = o.get("ci95_stratum_cr1_t_per_mmhg")
+            if show_str and ci_st is not None:
+                lo_a = min(lo_a, ci_st[0] - 0.005)
+                hi_a = max(hi_a, ci_st[1] + 0.018)
         ax_a.set_yticks(y_a)
         ax_a.set_yticklabels([x[0] for x in items_a])
-        ax_a.set_xlim(-0.022, 0.075)
+        ax_a.set_xlim(lo_a, hi_a)
         ax_a.set_xlabel(f"Raw Hb change (g/dL per mmHg)\nThick=PSU CI; thin={peru['n_strata']}-dept CR1+t")
 
         # Panel B: Cross-country birthweight replication (Colombia + Ecuador)
@@ -346,9 +362,23 @@ def build_fig2() -> None:
             rows.append(_row("B", lbl, "interval", "birthweight", "ci_low", f"{ci_cl[0]:.4f}", "g/mmHg", "cluster 95% CI"))
             rows.append(_row("B", lbl, "interval", "birthweight", "ci_high", f"{ci_cl[1]:.4f}", "g/mmHg", "cluster 95% CI"))
             rows.append(_row("B", lbl, "summary", "birthweight", "n", n_t, "births", "target births"))
+        lo_b, hi_b = -8.1, 8.6
+        for _, rec, kind, _, _, _, show_str in items_b:
+            if kind == "1step":
+                o = rec["one_step"]
+                est_b, se_b = o["per_mmhg"], o["se_cluster_per_mmhg"]
+                ci_st = o.get("ci95_stratum_cr1_t_per_mmhg")
+                if show_str and ci_st is not None:
+                    lo_b = min(lo_b, ci_st[0] - 2.3)
+                    hi_b = max(hi_b, ci_st[1] + 0.6)
+            else:
+                tm = rec["cv_tmle"]
+                est_b, se_b = tm["cv_tmle_per_mmhg"], tm["se_cluster_per_mmhg"]
+            lo_b = min(lo_b, est_b - 1.96 * se_b - 2.3)
+            hi_b = max(hi_b, est_b + 1.96 * se_b + 0.6)
         ax_b.set_yticks(y_b)
         ax_b.set_yticklabels([x[0] for x in items_b], fontsize=6.8)
-        ax_b.set_xlim(-8.1, 8.6)
+        ax_b.set_xlim(lo_b, hi_b)
         ax_b.set_xlabel("Birthweight change (g per mmHg P_IO2 deficit)")
 
         # Panel C: Perinatal binary specificity (LBW vs VLBW)
@@ -376,9 +406,15 @@ def build_fig2() -> None:
             rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_low", f"{ci_cl[0]:.5f}", "pp/mmHg", "cluster 95% CI"))
             rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_high", f"{ci_cl[1]:.5f}", "pp/mmHg", "cluster 95% CI"))
             rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "n", n_t, "births", "target births"))
+        lo_c, hi_c = -0.18, 0.25
+        for _, rec, *_ in items_c:
+            o = rec["one_step"]
+            est_c, se_c = o["per_mmhg"] * 100.0, o["se_cluster_per_mmhg"] * 100.0
+            lo_c = min(lo_c, est_c - 1.96 * se_c - 0.02)
+            hi_c = max(hi_c, est_c + 1.96 * se_c + 0.10)
         ax_c.set_yticks(y_c)
         ax_c.set_yticklabels([x[0] for x in items_c], fontsize=6.8)
-        ax_c.set_xlim(-0.18, 0.25)
+        ax_c.set_xlim(lo_c, hi_c)
         ax_c.set_xlabel("Risk change (percentage points per mmHg)")
 
         _save_and_export(fig, OUT_DIR / "fig2_biological_anchors", rows, ("A", "B", "C"))
@@ -441,9 +477,11 @@ def build_fig3() -> None:
             rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_low", f"{ci_st[0]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
             rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_high", f"{ci_st[1]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
             rows.append(_row("A", lbl, "summary", sp, "n", r["n_targets"], "counties", f"n_states={r['results'][P_LBL]['loo_state']['n_groups']}"))
+        lo_3a = min(-3.7, min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_a) - 0.15)
+        hi_3a = max(3.85, max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_a) + 0.85)
         ax_a.set_yticks(y_a)
         ax_a.set_yticklabels([x[1] for x in specs_a], fontsize=7.0)
-        ax_a.set_xlim(-3.7, 3.85)
+        ax_a.set_xlim(lo_3a, hi_3a)
         ax_a.set_xlabel("Age-adjusted incidence change (per 100k per mmHg)\nThick = 100 km Conley 95% CI; thin = state CR1+t 95% CI")
 
         # Panel B: Lung covariate-block sensitivity & LOO state envelope
@@ -495,9 +533,13 @@ def build_fig3() -> None:
                          by_name["lung_within_state_d5_c3"]["n_targets"], "counties", "target counties"))
         n_states_b = by_name["lung_within_state_d2_c2"]["results"][P_LBL]["loo_state"]["n_groups"]
         n_flips_b = sum(1 for sp, *_ in specs_b if by_name[sp]["results"][P_LBL]["loo_state"]["sign_flips_on_any_drop"])
+        lo_3b = min(-2.35, min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_b) - 0.15,
+                    r_null["ci95_sp100_per_mmhg"][0] - 0.15)
+        hi_3b = max(1.15, max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_b) + 0.35,
+                    r_null["ci95_sp100_per_mmhg"][1] + 0.35)
         ax_b.set_yticks(y_b)
         ax_b.set_yticklabels([x[1] for x in specs_b] + ["NULL permuted-A (d5 c3)"], fontsize=7.0)
-        ax_b.set_xlim(-2.35, 1.15)
+        ax_b.set_xlim(lo_3b, hi_3b)
         ax_b.set_xlabel(f"Lung incidence change (per 100k per mmHg)\nOffset bar = {n_states_b}-state LOO range ({n_flips_b} sign flips)")
 
         _save_and_export(fig, OUT_DIR / "fig3_us_lung_controls", rows, ("A", "B"))
@@ -558,9 +600,15 @@ def build_fig4() -> None:
             rows.append(_row("A", lbl, "interval", "usaleep", "ci_low", f"{ci_outer[0]:.5f}", "y/mmHg", "state_cr1_t 95% CI"))
             rows.append(_row("A", lbl, "interval", "usaleep", "ci_high", f"{ci_outer[1]:.5f}", "y/mmHg", "state_cr1_t 95% CI"))
             rows.append(_row("A", lbl, "summary", "usaleep", "n", n_t, "tracts", "target tracts"))
+        lo_4a, hi_4a = -0.025, 0.142
+        for _, rec, kind, *_ in items_a:
+            ci_out = rec["one_step"]["ci95_state_cr1_t_per_mmhg"] if kind == "1step" else rec["cv_tmle"]["state_cr1"]["ci95_state_cr1_t_per_mmhg"]
+            ci_in = rec["one_step"]["ci95_sp100_per_mmhg"] if kind == "1step" else rec["cv_tmle"]["ci95_cluster_per_mmhg"]
+            lo_4a = min(lo_4a, ci_out[0] - 0.008, ci_in[0] - 0.008)
+            hi_4a = max(hi_4a, ci_out[1] + 0.036, ci_in[1] + 0.036)
         ax_a.set_yticks(y_a)
         ax_a.set_yticklabels([x[0] for x in items_a], fontsize=6.8)
-        ax_a.set_xlim(-0.025, 0.142)
+        ax_a.set_xlim(lo_4a, hi_4a)
         ax_a.set_xlabel("Life expectancy change (years / mmHg)\nThick = Conley/cluster CI; thin = state CR1+t CI")
 
         # Panel B: County influence concentration (computed dynamically from loaded USALEEP JSON)
