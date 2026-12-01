@@ -274,6 +274,9 @@ def test_groups_of_different_types_never_merge():
                                              delivered_shift=1.0, top_k=3)
     assert same_name['n_groups'] == 3 and len({e['group'] for e in same_name['top_influential']}) == 3
     assert same_name['min_group'] != same_name['max_group']
+    tups = rb.leave_one_group_out_audit([1.0, 2.0], [('CA', 1), ('NY', 2)], delivered_shift=1.0, top_k=2)
+    assert tups['n_groups'] == 2
+    assert {e['group']: e['loo_per_mmhg'] for e in tups['top_influential']} == {"('CA', 1)": 2.0, "('NY', 2)": 1.0}
     same = rb.leave_one_group_out_audit([1.0, 2.0, 3.0], np.array([np.int64(1), 1, 2], dtype=object),
                                         delivered_shift=1.0)
     assert same['n_groups'] == 2 and {e['group'] for e in same['top_influential']} == {'1', '2'}

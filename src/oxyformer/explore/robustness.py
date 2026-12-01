@@ -64,9 +64,14 @@ def _group_codes(values: Any, name: str, n: int) -> tuple[np.ndarray, np.ndarray
     ``str(value)``, every group is labeled ``'<type>:<repr>#<i>'`` (with its unique group
     index ``i``) so display labels are strictly unique for all Python objects.
     """
-    raw = np.asarray(values, dtype=object)
-    require(raw.shape == (n,), f'{name} are misaligned')
-    keys = [(type(v), v) for v in (x.item() if isinstance(x, np.generic) else x for x in raw.tolist())]
+    if isinstance(values, np.ndarray):
+        require(values.ndim == 1 and len(values) == n, f'{name} are misaligned')
+        items = values.tolist()
+    else:
+        require(not isinstance(values, (str, bytes)), f'{name} must be a sequence of group labels')
+        items = list(values)
+        require(len(items) == n, f'{name} are misaligned')
+    keys = [(type(v), v) for v in (x.item() if isinstance(x, np.generic) else x for x in items)]
     unique = sorted(set(keys), key=lambda k: (str(k[1]), k[0].__name__, id(k[0])))
     index = {k: i for i, k in enumerate(unique)}
     text = [str(v) for _, v in unique]
