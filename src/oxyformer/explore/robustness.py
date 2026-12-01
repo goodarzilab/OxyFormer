@@ -25,7 +25,6 @@ within-state SE convention), which gives the same point estimates.
 """
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Mapping
 from fractions import Fraction
 import math
@@ -61,7 +60,8 @@ def _group_codes(values: Any, name: str, n: int) -> tuple[np.ndarray, np.ndarray
     NumPy scalars are first unwrapped (``np.int64(1)`` and ``1`` are one group) but values
     of different types never merge (``1`` and ``'1'`` are two groups). Groups are ordered
     by ``(str(value), type name)``, so all-string labels keep their sorted order. A label
-    is ``str(value)`` unless two groups share it, then ``'<type>:<value>'``.
+    is ``str(value)`` when all groups have distinct string forms; if any two groups share
+    ``str(value)``, every group is labeled ``'<type>:<repr>'`` so labels are injective.
     """
     raw = np.asarray(values, dtype=object)
     require(raw.shape == (n,), f'{name} are misaligned')
@@ -69,8 +69,10 @@ def _group_codes(values: Any, name: str, n: int) -> tuple[np.ndarray, np.ndarray
     unique = sorted(set(keys), key=lambda k: (str(k[1]), k[0].__name__))
     index = {k: i for i, k in enumerate(unique)}
     text = [str(v) for _, v in unique]
-    clash = Counter(text)
-    labels = [t if clash[t] == 1 else f'{k[0].__name__}:{t}' for t, k in zip(text, unique)]
+    if len(set(text)) == len(text):
+        labels = text
+    else:
+        labels = [f'{k[0].__name__}:{k[1]!r}' for k in unique]
     return np.fromiter((index[k] for k in keys), dtype=np.int64, count=n), np.asarray(labels, dtype=object)
 
 
