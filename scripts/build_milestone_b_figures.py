@@ -559,11 +559,11 @@ def build_fig3() -> None:
         ax_b.text(r_null["ci95_sp100_per_mmhg"][1] + 0.05, y_null, f"{r_null['per_mmhg']:+.2f}",
                   fontsize=6.6, color=ORANGE, va="center", ha="left")
         rows.append(_row("B", "NULL permuted-A (d5 c3)", "summary", "lung_d5_c3_null", "effect_size",
-                         f"{r_null['per_mmhg']:.4f}", "cases/100k/mmHg", "within-state permuted-A null"))
+                         float(r_null["per_mmhg"]), "cases/100k/mmHg", "within-state permuted-A null"))
         rows.append(_row("B", "NULL permuted-A (d5 c3)", "interval", "lung_d5_c3_null", "ci_low",
-                         f"{r_null['ci95_sp100_per_mmhg'][0]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
+                         float(r_null["ci95_sp100_per_mmhg"][0]), "cases/100k/mmHg", "100 km Conley 95% CI"))
         rows.append(_row("B", "NULL permuted-A (d5 c3)", "interval", "lung_d5_c3_null", "ci_high",
-                         f"{r_null['ci95_sp100_per_mmhg'][1]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
+                         float(r_null["ci95_sp100_per_mmhg"][1]), "cases/100k/mmHg", "100 km Conley 95% CI"))
         rows.append(_row("B", "NULL permuted-A (d5 c3)", "summary", "lung_d5_c3_null", "n",
                          by_name["lung_within_state_d5_c3"]["n_targets"], "counties", "target counties"))
         n_states_b = by_name["lung_within_state_d2_c2"]["results"][P_LBL]["loo_state"]["n_groups"]

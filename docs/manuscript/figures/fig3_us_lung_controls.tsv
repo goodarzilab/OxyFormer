@@ -89,8 +89,8 @@ B	Drop environment block	interval	lung_d2_drop_env	ci_high	-0.498254148484	cases
 B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_low	-1.31784761575	cases/100k/mmHg	min LOO (48)
 B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_high	-1.01581030536	cases/100k/mmHg	max LOO (47)
 B	Drop environment block	summary	lung_d2_drop_env	n	1399	counties	target counties
-B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	effect_size	0.3126	cases/100k/mmHg	within-state permuted-A null
-B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_low	-0.1907	cases/100k/mmHg	100 km Conley 95% CI
-B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_high	0.8160	cases/100k/mmHg	100 km Conley 95% CI
+B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	effect_size	0.312645807839	cases/100k/mmHg	within-state permuted-A null
+B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_low	-0.190681622395	cases/100k/mmHg	100 km Conley 95% CI
+B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_high	0.815973238072	cases/100k/mmHg	100 km Conley 95% CI
 B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	n	1216	counties	target counties
 B	loo_summary	annotation	lung_specs_sign_flips	annotation	0	count	35-state LOO sign flips across plotted specs
