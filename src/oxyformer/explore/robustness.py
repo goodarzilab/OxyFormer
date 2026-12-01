@@ -26,6 +26,7 @@ within-state SE convention), which gives the same point estimates.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import Any, Literal
 
 import numpy as np
@@ -78,10 +79,21 @@ def _group_shares(u: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.nda
     """
     groups, inverse = np.unique(labels, return_inverse=True)
     U = np.bincount(inverse, weights=u, minlength=len(groups))
-    D = float(np.sum(U ** 2))
-    shares = U ** 2 / D if D > 0 else np.zeros_like(U)
-    concentration = float(np.sum(shares ** 2))
-    return groups, U, shares, float(shares.max()), float(1.0 / concentration) if concentration > 0 else 0.0
+    return (groups, U) + _shares(U)
+
+
+def _shares(U: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """``s_g = U_g^2 / sum U^2`` (0 when all ``U`` are 0), ``s_max`` and ``G_eff = 1 / sum s_g^2``.
+
+    ``U`` is divided by ``max |U_g|`` before squaring (shares are scale-free), so no finite
+    ``U`` overflows or underflows to a spurious share.
+    """
+    peak = float(np.max(np.abs(U))) if len(U) else 0.0
+    if peak == 0.0:
+        return np.zeros_like(U), 0.0, 0.0
+    scaled = U / peak
+    shares = scaled ** 2 / float(np.sum(scaled ** 2))
+    return shares, float(shares.max()), float(1.0 / np.sum(shares ** 2))
 
 
 def _all_but_one(totals: np.ndarray) -> np.ndarray:
@@ -172,18 +184,22 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
 
     ``eif_scores`` are row scores ``phi_i`` with ``psi = sum q phi``, ``q = w / W``. For
     each group ``g`` with total weight ``0 < W_g < W``:
-    ``psi_{-g} = sum_{h != g} (sum_{i in h} w phi) / sum_{h != g} W_h``, divided by the delivered
+    ``psi_{-g} = sum_{h != g} num_h / sum_{h != g} W_h`` with ``num_h = sum_{i in h} w phi``, divided by the delivered
     shift (re-estimated without ``g`` when ``row_shifts`` are given; ``None`` when no
     weighted mover remains). ``U_g = sum_{i in g} q_i (phi_i - beta s_i)`` (``q (phi - psi)``
     up to scale without ``row_shifts``), ``s_g = U_g^2 / sum_h U_h^2`` and
     ``G_eff = 1 / sum s_g^2``. At least two groups must carry positive weight. The
     remaining-group sums use :func:`_all_but_one`, so weights spanning many orders of
-    magnitude never cancel to a spurious zero.
+    magnitude never cancel to a spurious zero. With ``shift_h = sum_{i in h} w s``, ``U_g`` is
+    evaluated as ``num_g shift_{-g} - shift_g num_{-g}`` (``= S (num_g - beta shift_g)``, since
+    the ``num_g shift_g`` terms cancel identically), so ``beta`` is never subtracted; ``w``, ``phi``
+    and ``s`` are rescaled by their maxima first, which leaves every output unchanged.
     """
     phi = _vector(eif_scores, 'eif_scores')
     n = len(phi)
     labels = _labels(groups, 'groups', n)
     w = _raw_weights(weights, n)
+    w = w / w.max()                                # scale-free: every output is invariant to the weight scale
     require(isinstance(top_k, (int, np.integer)) and top_k >= 0, 'top_k must be a nonnegative integer')
     W = float(w.sum())
     q = w / W
@@ -195,11 +211,15 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     active = W_g > 0
     require(int(active.sum()) >= 2, 'leave-one-group-out needs at least two groups with positive weight')
     rest = _all_but_one(W_g)                       # > 0 for every group: at least two groups carry weight
-    psi_minus = _all_but_one(np.bincount(inverse, weights=w * phi, minlength=len(names))) / rest
-    s_minus = _all_but_one(np.bincount(inverse, weights=w * s, minlength=len(names))) / rest
+    num_g = np.bincount(inverse, weights=w * phi, minlength=len(names))
+    shift_g = np.bincount(inverse, weights=w * s, minlength=len(names))
+    psi_minus, s_minus = _all_but_one(num_g) / rest, _all_but_one(shift_g) / rest
     defined = active & (s_minus > 0)
     loo = np.where(defined, psi_minus / np.where(defined, s_minus, 1.0), np.nan)
-    _, U, shares, s_max, g_eff = _group_shares(q * (phi - beta * s), labels)
+    phi_scale, s_scale = float(np.max(np.abs(phi))) or 1.0, float(np.max(s))
+    num_u = np.bincount(inverse, weights=w * (phi / phi_scale), minlength=len(names))
+    shift_u = np.bincount(inverse, weights=w * (s / s_scale), minlength=len(names))
+    shares, s_max, g_eff = _shares(num_u * _all_but_one(shift_u) - shift_u * _all_but_one(num_u))
     n_obs = np.bincount(inverse, minlength=len(names))
     idx = np.flatnonzero(defined)                  # names are sorted, so argmin/argmax ties go to the first label
     lo, hi = idx[np.argmin(loo[idx])], idx[np.argmax(loo[idx])]
@@ -208,7 +228,7 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     return dict(n_groups=int(active.sum()), n_undefined_loo=int((active & ~defined).sum()), full_per_mmhg=beta,
                 min_loo_per_mmhg=float(loo[lo]), max_loo_per_mmhg=float(loo[hi]),
                 min_group=str(names[lo]), max_group=str(names[hi]),
-                sign_flips_on_any_drop=bool(beta != 0 and np.any(loo[idx] * beta < 0)),
+                sign_flips_on_any_drop=bool(beta != 0 and np.any(np.sign(loo[idx]) == -np.sign(beta))),
                 g_eff=g_eff, s_max=s_max,
                 top_influential=[dict(group=str(names[i]), n_obs=int(n_obs[i]), weight_share=float(W_g[i] / W),
                                       s_g=float(shares[i]), loo_per_mmhg=opt(loo[i]),
@@ -216,8 +236,31 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
 
 
 def _robustness_value(f: float) -> float:
-    """``0.5 (sqrt(f^4 + 4 f^2) - f^2)`` for ``f > 0``, else 0; stable form ``2 / (1 + sqrt(1 + 4 / f^2))``."""
-    return float(2.0 / (1.0 + np.sqrt(1.0 + 4.0 / f ** 2))) if f > 0 else 0.0
+    """``0.5 (sqrt(f^4 + 4 f^2) - f^2)`` for ``f > 0``, else 0, without overflow for any finite ``f``.
+
+    ``f >= 1``: ``2 / (hypot(1, 2 / f) + 1)``; ``f < 1``: ``0.5 f (hypot(f, 2) - f)``.
+    """
+    f = float(f)
+    if f <= 0.0:
+        return 0.0
+    return 2.0 / (math.hypot(1.0, 2.0 / f) + 1.0) if f >= 1.0 else 0.5 * f * (math.hypot(f, 2.0) - f)
+
+
+def _partial_r2(f: float) -> float:
+    """``f^2 / (1 + f^2)`` without overflow: ``1 / (1 + (1 / f)^2)`` for ``f >= 1``."""
+    f = float(f)
+    if f >= 1.0:
+        inv = 1.0 / f
+        return 1.0 / (1.0 + inv * inv)
+    return f * f / (1.0 + f * f)
+
+
+def _extreme_rv(f_q: float, f_crit: float) -> float:
+    """``(f_q^2 - f_crit^2) / (1 + f_q^2)`` without overflow; divides through by ``f_q^2`` when ``f_q >= 1``."""
+    if f_q >= 1.0:
+        ratio, inv = f_crit / f_q, 1.0 / f_q
+        return float((1.0 - ratio * ratio) / (1.0 + inv * inv))
+    return float((f_q * f_q - f_crit * f_crit) / (1.0 + f_q * f_q))
 
 
 _LOG_FLOAT_MAX = float(np.log(np.finfo(np.float64).max))
@@ -270,11 +313,11 @@ def unmeasured_confounding_bounds(
     t_stat = abs(est) / se
     require(np.isfinite(t_stat), 'estimate / se overflows float64')
     t_crit = float(student_t.ppf(1.0 - alpha / 2.0, df))
-    f_q = t_stat / np.sqrt(df)
-    f_crit = float(student_t.ppf(1.0 - alpha / 2.0, df - 1.0)) / np.sqrt(df - 1.0)
+    f_q = float(t_stat / np.sqrt(df))
+    f_crit = float(student_t.ppf(1.0 - alpha / 2.0, df - 1.0) / np.sqrt(df - 1.0))
     f_qa = f_q - f_crit
-    if f_qa > 0 and f_q > 1.0 / f_crit:
-        rv_alpha, rv_alpha_case = float((f_q ** 2 - f_crit ** 2) / (1.0 + f_q ** 2)), 'extreme'
+    if f_qa > 0 and f_q * f_crit > 1.0:            # f_q > 1 / f_crit without dividing by f_crit
+        rv_alpha, rv_alpha_case = _extreme_rv(f_q, f_crit), 'extreme'
     else:
         rv_alpha, rv_alpha_case = _robustness_value(f_qa), 'binding' if f_qa > 0 else 'interval_crosses_zero'
     e_value = None
@@ -304,7 +347,7 @@ def unmeasured_confounding_bounds(
     return dict(method='cinelli_hazlett_2020', estimate_per_mmhg=est, se_per_mmhg=se, df=float(df),
                 alpha=float(alpha), t_stat=t_stat, t_crit=t_crit, partial_f=float(f_q), f_crit=float(f_crit),
                 rv_q1=_robustness_value(f_q), rv_q1_alpha=rv_alpha, rv_q1_alpha_case=rv_alpha_case,
-                r2_ya_given_x=float(f_q ** 2 / (1.0 + f_q ** 2)), approximate_continuous_e_value=e_value,
+                r2_ya_given_x=_partial_r2(f_q), approximate_continuous_e_value=e_value,
                 observed_block_drops=drops)
 
 

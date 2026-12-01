@@ -225,6 +225,23 @@ def test_loo_never_cancels_when_weights_span_many_orders_of_magnitude():
     assert rb._all_but_one(np.asarray([1e20, 1.0, 1e-20])).tolist() == [1.0 + 1e-20, 1e20, 1e20 + 1.0]
 
 
+def test_loo_group_influence_never_subtracts_a_rounded_beta():
+    """Review counterexample: weights [1e20, 1] round beta to 2.0, which gave shares [0, 1] and G_eff 1."""
+    res = rb.leave_one_group_out_audit([2.0, 3.0], ['a', 'b'], delivered_shift=1.0, weights=[1e20, 1.0], top_k=2)
+    assert sorted(e['s_g'] for e in res['top_influential']) == [0.5, 0.5]
+    assert res['g_eff'] == 2.0 and res['s_max'] == 0.5
+    three = rb.leave_one_group_out_audit([2.0, 3.0, 7.0], ['a', 'b', 'c'], delivered_shift=1.0,
+                                         weights=[1e20, 1.0, 1.0], row_shifts=[1.0, 1.0, 1.0], top_k=3)
+    # U_g * S = num_g shift_{-g} - shift_g num_{-g}: -6e20, ~1e20 and ~5e20 (the old form gave a share 0)
+    U = {'a': 2e20 * 2.0 - 1e20 * 10.0, 'b': 3.0 * 1e20 - 2e20, 'c': 7.0 * 1e20 - 2e20}
+    total = sum(u * u for u in U.values())
+    for e in three['top_influential']:
+        assert e['s_g'] == pytest.approx(U[e['group']] ** 2 / total, rel=1e-12)
+    huge = rb.leave_one_group_out_audit([1e300, -1e300, 2e300], ['a', 'b', 'c'], delivered_shift=1.0,
+                                        weights=[1e300, 1e300, 1e300])
+    assert np.isfinite(huge['g_eff']) and 1.0 <= huge['g_eff'] <= 3.0
+
+
 # ---------------------------------------------------------------------------
 # unmeasured_confounding_bounds
 # ---------------------------------------------------------------------------
@@ -295,6 +312,24 @@ def test_e_value_overflow_stays_finite_and_json_safe():
     edge = rb.unmeasured_confounding_bounds(1.0, 0.1, df=10, outcome_residual_sd=0.91 / 709.5)
     assert edge['approximate_continuous_e_value']['e_value_point'] is None      # RR finite, E = ~2 RR is not
     json.dumps(edge, allow_nan=False)
+
+
+def test_confounding_bounds_stay_finite_for_huge_partial_f():
+    """Review counterexample: f_q ** 2 overflowed, giving inf / inf = NaN in r2_ya_given_x and rv_q1_alpha."""
+    res = rb.unmeasured_confounding_bounds(1e200, 1, df=10, outcome_residual_sd=1e200)
+    json.dumps(res, allow_nan=False)
+    assert res['rv_q1'] == 1.0 and res['rv_q1_alpha'] == 1.0 and res['r2_ya_given_x'] == 1.0
+    assert res['rv_q1_alpha_case'] == 'extreme'
+    for f in (1e-300, 1e-8, 0.3, 1.0, 7.0, 1e8, 1e300):                 # stable forms equal the closed form
+        exact = rv(f) if 1e-8 <= f <= 7.0 else None   # the naive form cancels beyond
+        value = rb._robustness_value(f)
+        assert 0.0 < value <= 1.0                                       # rounds to 1.0 once f >~ 1e8
+        if exact is not None:
+            assert value == pytest.approx(exact, rel=1e-12)
+            assert rb._partial_r2(f) == pytest.approx(f * f / (1 + f * f), rel=1e-14)
+    assert rb._robustness_value(1e-300) == pytest.approx(1e-300, rel=1e-12)      # rv ~ f for small f
+    assert rb._extreme_rv(3.0, 0.5) == pytest.approx((9.0 - 0.25) / 10.0, rel=1e-14)
+    assert rb._extreme_rv(0.8, 0.5) == pytest.approx((0.64 - 0.25) / 1.64, rel=1e-14)
 
 
 def test_bounds_from_inference_prefers_cr1_then_falls_back():
