@@ -93,3 +93,4 @@ B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	effect_size	0.3126	cases/100k/
 B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_low	-0.1907	cases/100k/mmHg	100 km Conley 95% CI
 B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_high	0.8160	cases/100k/mmHg	100 km Conley 95% CI
 B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	n	1216	counties	target counties
+B	loo_summary	annotation	lung_specs_sign_flips	annotation	0	count	35-state LOO sign flips across plotted specs

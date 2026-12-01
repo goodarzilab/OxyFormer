@@ -116,20 +116,20 @@ def build_fig1() -> None:
             fail_ub95 = float(beta_dist.ppf(0.95, n_fail + 1, n_ok)) if n_ok > 0 else 1.0
             est = np.array([r["models"][m]["est"] for r in ok_recs], dtype=float)
             psi_vec = np.array([r["models"][m]["psi_true"] for r in ok_recs], dtype=float)
-            psi0 = float(np.mean(psi_vec))
+            psi0 = float(np.mean(psi_vec)) if n_ok > 0 else 0.0
             sd = float(np.std(est - psi_vec, ddof=1)) if n_ok > 1 else 0.0
-            bias_sd = abs(float(np.mean(est - psi_vec))) / sd if sd > 0 else float("inf")
+            bias_sd = abs(float(np.mean(est - psi_vec))) / sd if (n_ok > 1 and sd > 0) else float("inf")
             for se_key in ("state_cr1_t", "state", "sp100"):
                 se = np.array([r["models"][m]["se"][se_key] for r in ok_recs], dtype=float)
                 crit = (np.array([r["models"][m]["crit"]["state_cr1_t"] for r in ok_recs], dtype=float)
                         if se_key == "state_cr1_t" else np.full(n_ok, 1.95996398454))
-                cov = int(np.sum(np.abs(est - psi_vec) <= crit * se))
+                cov = int(np.sum(np.abs(est - psi_vec) <= crit * se)) if n_ok > 0 else 0
                 lb95 = float(beta_dist.ppf(0.05, cov, n_ok - cov + 1)) if cov > 0 else 0.0
                 stats[sc][(m, se_key)] = dict(
                     n=n_ok, n_total=n_total, n_fail=n_fail, fail_ub95=fail_ub95,
                     cov=cov / n_ok if n_ok else 0.0, lb95=lb95,
-                    se_sd=float(np.mean(se)) / sd if sd > 0 else float("inf"),
-                    bias_sd=bias_sd, psi0=psi0, is_null=bool(np.all(np.abs(psi_vec) < 1e-12)),
+                    se_sd=float(np.mean(se)) / sd if (n_ok > 1 and sd > 0) else float("inf"),
+                    bias_sd=bias_sd, psi0=psi0, is_null=bool(n_ok > 0 and np.all(np.abs(psi_vec) < 1e-12)),
                 )
 
     rows: list[dict] = []
@@ -188,7 +188,7 @@ def build_fig1() -> None:
                 ok_cov = s_val["lb95"] >= 0.925
                 ok_se = 0.90 <= s_val["se_sd"] <= 1.10
                 ok_bias = s_val["bias_sd"] <= 0.10
-                ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n"] >= 1000
+                ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n_total"] >= 1000 and s_val["n"] > 1
                 ok_null = True
                 if s_val["is_null"]:
                     rej = int(round((1.0 - s_val["cov"]) * s_val["n"]))
@@ -544,6 +544,7 @@ def build_fig3() -> None:
                          by_name["lung_within_state_d5_c3"]["n_targets"], "counties", "target counties"))
         n_states_b = by_name["lung_within_state_d2_c2"]["results"][P_LBL]["loo_state"]["n_groups"]
         n_flips_b = sum(1 for sp, *_ in specs_b if by_name[sp]["results"][P_LBL]["loo_state"]["sign_flips_on_any_drop"])
+        rows.append(_row("B", "loo_summary", "annotation", "lung_specs_sign_flips", "annotation", str(n_flips_b), "count", f"{n_states_b}-state LOO sign flips across plotted specs"))
         lo_3b = min(-2.35,
                     min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_b) - 0.15,
                     min(by_name[sp]["results"][P_LBL]["loo_state"]["min_loo_per_mmhg"] for sp, *_ in specs_b) - 0.15,
@@ -647,9 +648,11 @@ def build_fig4() -> None:
                              f"FIPS={g}, loo={item['loo_per_mmhg']:+.4f}"))
         rows.append(_row("B", "county_share", "summary", "all_counties", "n",
                          u_prim["one_step"]["inference"]["n_counties"], "counties", f"G_eff={g_eff_c:.2f}"))
+        rows.append(_row("B", "county_share", "annotation", "top3_variance_share", "annotation", f"{top3_pct:.2f}", "percent", "sum of top 3 county variance shares"))
+        max_sg_c = (top_c[0]["s_g"] * 100.0) if top_c else 0.0
         ax_b.set_yticks(y_b)
         ax_b.set_yticklabels([COUNTY_NAMES.get(x["group"], f"FIPS {x['group']}") for x in top_c], fontsize=6.8)
-        ax_b.set_xlim(0, max(16.5, (top_c[0]["s_g"] * 100.0) + 3.5))
+        ax_b.set_xlim(0, max(16.5, max_sg_c + 3.5))
         ax_b.set_xlabel("Share of county EIF variance s_g (%)")
         ax_b.text(0.97, 0.06, f"Top 3 counties\n= {top3_pct:.1f}% of variance\n(G_eff={g_eff_c:.1f} {'<' if g_eff_c < 30 else '>='} 30 gate)",
                   transform=ax_b.transAxes, fontsize=6.4, color=ORANGE, ha="right", va="bottom",
@@ -666,7 +669,8 @@ def build_fig4() -> None:
         ax_c.axvline(full_u, color=BLUE, ls=":", lw=1.1)
         top_s = loo_st["top_influential"][:8]
         y_c = np.arange(len(top_s))[::-1]
-        xmax_c = max(full_u, *(x["loo_per_mmhg"] for x in top_s))
+        xmax_c = max([full_u] + [x["loo_per_mmhg"] for x in top_s])
+        xmin_c = min([-0.004] + [x["loo_per_mmhg"] - 0.006 for x in top_s])
         for idx, item in enumerate(top_s):
             st = item["group"]
             abbr = STATE_ABBR.get(st, st)
@@ -682,7 +686,7 @@ def build_fig4() -> None:
                          n_states_u, "states", f"full={full_u:+.5f}, RV_q1={rv_q1_u:.4f}, {flip_txt}"))
         ax_c.set_yticks(y_c)
         ax_c.set_yticklabels([f"Drop {STATE_ABBR.get(x['group'], x['group'])}" for x in top_s], fontsize=6.8)
-        ax_c.set_xlim(min(-0.004, min(x["loo_per_mmhg"] for x in top_s) - 0.006), xmax_c + 0.027)
+        ax_c.set_xlim(xmin_c, xmax_c + 0.027)
         ax_c.set_xlabel(f"LOO estimate (y/mmHg) & state share\nFull = {full_u:+.4f}; {flip_txt}; RV_q1={rv_q1_u:.3f}")
 
         _save_and_export(fig, OUT_DIR / "fig4_usaleep_diagnostics", rows, ("A", "B", "C"))
