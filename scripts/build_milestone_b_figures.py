@@ -106,22 +106,30 @@ def build_fig1() -> None:
     for sc, _ in scenarios:
         files = sorted(glob.glob(str(SUITE_B_DIR / f"{sc}_shard_*_reps.jsonl")))
         recs = [json.loads(line) for f in files for line in open(f) if line.strip()]
-        assert len(recs) == 1000, f"{sc}: expected 1000 reps, got {len(recs)}"
+        n_total = len(recs)
+        assert n_total >= 1000, f"{sc}: expected >= 1000 reps, got {n_total}"
         stats[sc] = {}
         for m in ("A6+A7", "A6+GBM", "GBM+GBM"):
-            est = np.array([r["models"][m]["est"] for r in recs], dtype=float)
-            psi0 = float(recs[0]["models"][m]["psi_true"])
-            sd = float(np.std(est, ddof=1))
-            bias_sd = abs(float(np.mean(est)) - psi0) / sd
+            ok_recs = [r for r in recs if r.get("status") == "ok" and r.get("models", {}).get(m, {}).get("status") == "ok"]
+            n_ok = len(ok_recs)
+            n_fail = n_total - n_ok
+            fail_ub95 = float(beta_dist.ppf(0.95, n_fail + 1, n_ok)) if n_ok > 0 else 1.0
+            est = np.array([r["models"][m]["est"] for r in ok_recs], dtype=float)
+            psi_vec = np.array([r["models"][m]["psi_true"] for r in ok_recs], dtype=float)
+            psi0 = float(np.mean(psi_vec))
+            sd = float(np.std(est - psi_vec, ddof=1)) if n_ok > 1 else 0.0
+            bias_sd = abs(float(np.mean(est - psi_vec))) / sd if sd > 0 else float("inf")
             for se_key in ("state_cr1_t", "state", "sp100"):
-                se = np.array([r["models"][m]["se"][se_key] for r in recs], dtype=float)
-                crit = (np.array([r["models"][m]["crit"]["state_cr1_t"] for r in recs], dtype=float)
-                        if se_key == "state_cr1_t" else np.full(len(recs), 1.95996398454))
-                cov = int(np.sum(np.abs(est - psi0) <= crit * se))
-                lb95 = float(beta_dist.ppf(0.05, cov, len(recs) - cov + 1)) if cov > 0 else 0.0
+                se = np.array([r["models"][m]["se"][se_key] for r in ok_recs], dtype=float)
+                crit = (np.array([r["models"][m]["crit"]["state_cr1_t"] for r in ok_recs], dtype=float)
+                        if se_key == "state_cr1_t" else np.full(n_ok, 1.95996398454))
+                cov = int(np.sum(np.abs(est - psi_vec) <= crit * se))
+                lb95 = float(beta_dist.ppf(0.05, cov, n_ok - cov + 1)) if cov > 0 else 0.0
                 stats[sc][(m, se_key)] = dict(
-                    n=len(recs), cov=cov / len(recs), lb95=lb95,
-                    se_sd=float(np.mean(se)) / sd, bias_sd=bias_sd, psi0=psi0,
+                    n=n_ok, n_total=n_total, n_fail=n_fail, fail_ub95=fail_ub95,
+                    cov=cov / n_ok if n_ok else 0.0, lb95=lb95,
+                    se_sd=float(np.mean(se)) / sd if sd > 0 else float("inf"),
+                    bias_sd=bias_sd, psi0=psi0, is_null=bool(np.all(np.abs(psi_vec) < 1e-12)),
                 )
 
     rows: list[dict] = []
@@ -174,20 +182,21 @@ def build_fig1() -> None:
 
         # Compute pass/fail counts dynamically against all locked release gates
         def _pass_count(m_name: str, sk_name: str) -> int:
-            n_ok = 0
+            n_ok_sc = 0
             for sc_key, _ in scenarios:
                 s_val = stats[sc_key][(m_name, sk_name)]
                 ok_cov = s_val["lb95"] >= 0.925
                 ok_se = 0.90 <= s_val["se_sd"] <= 1.10
                 ok_bias = s_val["bias_sd"] <= 0.10
+                ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n"] >= 1000
                 ok_null = True
-                if abs(s_val["psi0"]) < 1e-12:
+                if s_val["is_null"]:
                     rej = int(round((1.0 - s_val["cov"]) * s_val["n"]))
                     ub95 = float(beta_dist.ppf(0.95, rej + 1, s_val["n"] - rej)) if rej < s_val["n"] else 1.0
                     ok_null = ub95 <= 0.075
-                if ok_cov and ok_se and ok_bias and ok_null:
-                    n_ok += 1
-            return n_ok
+                if ok_cov and ok_se and ok_bias and ok_fail and ok_null:
+                    n_ok_sc += 1
+            return n_ok_sc
 
         def _verdict_tag(m_name: str, sk_name: str) -> str:
             k = _pass_count(m_name, sk_name)
@@ -450,6 +459,10 @@ def build_fig3() -> None:
             ("melanoma_posctrl_no_uv_d2_c2", "Pos. control: melanoma (no UV)", ORANGE, "v"),
             ("melanoma_posctrl_with_uv_d2_c2", "Pos. control: melanoma (+UV)", AMBER, "v"),
         ]
+        lo_3a = min(-3.7, min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_a) - 0.15)
+        hi_3a = max(3.85, max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_a) + 0.85)
+        label_x_3a = hi_3a - 0.67
+        clip_lo_3a, clip_hi_3a = lo_3a + 0.04, label_x_3a - 0.08
         y_a = np.arange(len(specs_a))[::-1]
         ax_a.axhline(4.5, color=SLATE_LT, lw=0.6)
         ax_a.axhline(1.5, color=SLATE_LT, lw=0.6)
@@ -458,27 +471,25 @@ def build_fig3() -> None:
             o = r["results"][P_LBL]["one_step"]
             est = o["per_mmhg"]
             ci_100 = o["ci95_sp100_per_mmhg"]
-            ci_st = o["ci95_state_cr1_t_per_mmhg"]
+            ci_st = o.get("ci95_state_cr1_t_per_mmhg")
             y = y_a[idx]
-            # Clip extreme state_cr1 CI at axis edges with explicit triangle clip markers
-            st_lo, st_hi = max(ci_st[0], -3.6), min(ci_st[1], 3.1)
-            ax_a.plot([st_lo, st_hi], [y, y], color=arc.tint(col, 0.55), lw=1.3, zorder=2)
-            if ci_st[0] < -3.6:
-                ax_a.scatter([-3.6], [y], color=arc.tint(col, 0.35), marker="<", s=16, zorder=3)
-            if ci_st[1] > 3.1:
-                ax_a.scatter([3.1], [y], color=arc.tint(col, 0.35), marker=">", s=16, zorder=3)
+            if ci_st is not None:
+                st_lo, st_hi = max(ci_st[0], clip_lo_3a), min(ci_st[1], clip_hi_3a)
+                ax_a.plot([st_lo, st_hi], [y, y], color=arc.tint(col, 0.55), lw=1.3, zorder=2)
+                if ci_st[0] < clip_lo_3a:
+                    ax_a.scatter([clip_lo_3a], [y], color=arc.tint(col, 0.35), marker="<", s=16, zorder=3)
+                if ci_st[1] > clip_hi_3a:
+                    ax_a.scatter([clip_hi_3a], [y], color=arc.tint(col, 0.35), marker=">", s=16, zorder=3)
+                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_low", f"{ci_st[0]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
+                rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_high", f"{ci_st[1]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
             ax_a.plot(ci_100, [y, y], color=col, lw=3.0, zorder=3)
             ax_a.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
-            ax_a.text(3.18, y, f"{est:+.2f}", fontsize=6.6, color=col, va="center", ha="left",
+            ax_a.text(label_x_3a, y, f"{est:+.2f}", fontsize=6.6, color=col, va="center", ha="left",
                       fontweight="bold" if idx in (0, 8, 9) else "normal")
             rows.append(_row("A", lbl, "summary", sp, "effect_size", f"{est:.4f}", "cases/100k/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
             rows.append(_row("A", lbl, "interval", sp, "ci_low", f"{ci_100[0]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
             rows.append(_row("A", lbl, "interval", sp, "ci_high", f"{ci_100[1]:.4f}", "cases/100k/mmHg", "100 km Conley 95% CI"))
-            rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_low", f"{ci_st[0]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
-            rows.append(_row("A", f"{lbl} [state CR1+t]", "interval", sp, "ci_high", f"{ci_st[1]:.4f}", "cases/100k/mmHg", "state CR1+t 95% CI"))
             rows.append(_row("A", lbl, "summary", sp, "n", r["n_targets"], "counties", f"n_states={r['results'][P_LBL]['loo_state']['n_groups']}"))
-        lo_3a = min(-3.7, min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_a) - 0.15)
-        hi_3a = max(3.85, max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_a) + 0.85)
         ax_a.set_yticks(y_a)
         ax_a.set_yticklabels([x[1] for x in specs_a], fontsize=7.0)
         ax_a.set_xlim(lo_3a, hi_3a)
@@ -533,9 +544,13 @@ def build_fig3() -> None:
                          by_name["lung_within_state_d5_c3"]["n_targets"], "counties", "target counties"))
         n_states_b = by_name["lung_within_state_d2_c2"]["results"][P_LBL]["loo_state"]["n_groups"]
         n_flips_b = sum(1 for sp, *_ in specs_b if by_name[sp]["results"][P_LBL]["loo_state"]["sign_flips_on_any_drop"])
-        lo_3b = min(-2.35, min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_b) - 0.15,
+        lo_3b = min(-2.35,
+                    min(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][0] for sp, *_ in specs_b) - 0.15,
+                    min(by_name[sp]["results"][P_LBL]["loo_state"]["min_loo_per_mmhg"] for sp, *_ in specs_b) - 0.15,
                     r_null["ci95_sp100_per_mmhg"][0] - 0.15)
-        hi_3b = max(1.15, max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_b) + 0.35,
+        hi_3b = max(1.15,
+                    max(by_name[sp]["results"][P_LBL]["one_step"]["ci95_sp100_per_mmhg"][1] for sp, *_ in specs_b) + 0.35,
+                    max(by_name[sp]["results"][P_LBL]["loo_state"]["max_loo_per_mmhg"] for sp, *_ in specs_b) + 0.35,
                     r_null["ci95_sp100_per_mmhg"][1] + 0.35)
         ax_b.set_yticks(y_b)
         ax_b.set_yticklabels([x[1] for x in specs_b] + ["NULL permuted-A (d5 c3)"], fontsize=7.0)
