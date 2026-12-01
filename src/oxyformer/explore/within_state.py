@@ -473,12 +473,24 @@ def _raw_logits(model: Any, X: np.ndarray, score: str) -> np.ndarray:
 def platt_calibrate_odds(raw_logits_oof: np.ndarray, labels_oof: np.ndarray,
                          raw_logits_eval: np.ndarray) -> tuple[np.ndarray, dict]:
     """Fit Platt scaling on out-of-fold logits; return calibrated odds ``r = p / (1 - p)`` at eval rows."""
+    model = _fit_platt(raw_logits_oof, labels_oof)
+    return _platt_odds(model, raw_logits_eval), dict(slope=float(model.coef_[0, 0]),
+                                                     intercept=float(model.intercept_[0]))
+
+
+def _fit_platt(raw_logits_oof: np.ndarray, labels_oof: np.ndarray, sample_weight: np.ndarray | None = None) -> Any:
     clip = PLATT_LOGIT_CLIP
     model = LogisticRegression(C=PLATT_C, solver='lbfgs')
-    model.fit(np.clip(raw_logits_oof, -clip, clip).reshape(-1, 1), np.asarray(labels_oof, dtype=int))
-    calibrated = model.decision_function(np.clip(raw_logits_eval, -clip, clip).reshape(-1, 1))
-    return (np.exp(np.clip(calibrated, *ODDS_LOG_CLIP)),
-            dict(slope=float(model.coef_[0, 0]), intercept=float(model.intercept_[0])))
+    model.fit(np.clip(raw_logits_oof, -clip, clip).reshape(-1, 1), np.asarray(labels_oof, dtype=int),
+              sample_weight=sample_weight)
+    return model
+
+
+def _platt_odds(model: Any, raw_logits: np.ndarray) -> np.ndarray:
+    """Calibrated odds of one eval array under a fitted Platt model (one call per array, never stacked)."""
+    clip = PLATT_LOGIT_CLIP
+    calibrated = model.decision_function(np.clip(raw_logits, -clip, clip).reshape(-1, 1))
+    return np.exp(np.clip(calibrated, *ODDS_LOG_CLIP))
 
 
 def fit_platt_calibrated_origin(
@@ -486,7 +498,8 @@ def fit_platt_calibrated_origin(
     make_classifier: ClassifierFactory, *, seed: int, ids: np.ndarray | None = None,
     cap: int | None = None, salt: str = 'a7-v2', inner_splits: int = 3,
     score: Literal['proba', 'decision'] = 'proba', eval_mode: EvalMode = 'inner_ensemble',
-) -> tuple[np.ndarray, dict]:
+    F_eval_shifted: np.ndarray | None = None,
+) -> tuple[np.ndarray, ...]:
     """Density ratio ``dP(A_d, X) / dP(A, X)`` at eval rows by classifying origin (0) vs shifted (1).
 
     Each original row contributes its factual pair (``F0``, label 0) and shifted pair
@@ -498,11 +511,18 @@ def fit_platt_calibrated_origin(
     on the same context size as the logits Platt saw; ``'final_refit'`` (legacy) fits a
     further classifier on every (capped) pair, whose larger context made the transferred
     calibration overconfident in the tails (3-seed A/B, Slurm 176208).
+
+    ``F_eval_shifted`` (the eval rows at ``A + delta``) is scored by the same fitted models
+    and Platt calibrator in separate calls, never stacked with ``F_eval``, so the factual
+    ratio is bit-for-bit what it is without it even for batch-dependent classifiers; the
+    result is then ``(ratio, ratio_shifted, diag)`` instead of ``(ratio, diag)``.
     """
     require(eval_mode in ('inner_ensemble', 'final_refit'), f'unknown eval_mode {eval_mode!r}')
     counties = np.asarray(counties)
     require(len(F0) == len(F1) == len(counties) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
             'origin-classifier inputs are misaligned')
+    require(F_eval_shifted is None or np.shape(F_eval_shifted) == F_eval.shape, 'shifted eval rows are misaligned')
+    evals = [F_eval] if F_eval_shifted is None else [F_eval, F_eval_shifted]
     keep = np.arange(len(F0))
     if cap is not None:
         require(ids is not None and len(ids) == len(F0), 'capped origin fits require row ids')
@@ -513,7 +533,7 @@ def fit_platt_calibrated_origin(
     require(len(np.unique(c_pair)) >= inner_splits, 'fewer counties than inner folds')
 
     oof = np.zeros(len(y_pair), dtype=np.float64)
-    inner, eval_logits = [], []
+    inner, eval_logits = [], [[] for _ in evals]
     for i, (tr, va) in enumerate(GroupKFold(n_splits=inner_splits).split(X_pair, y_pair, groups=c_pair)):
         shared = set(c_pair[tr].tolist()) & set(c_pair[va].tolist())
         require(not shared, f'inner fold {i} shares counties')
@@ -521,17 +541,19 @@ def fit_platt_calibrated_origin(
         model.fit(X_pair[tr], y_pair[tr])
         oof[va] = _raw_logits(model, X_pair[va], score)
         if eval_mode == 'inner_ensemble':
-            eval_logits.append(_raw_logits(model, F_eval, score))
+            for logits, F in zip(eval_logits, evals):
+                logits.append(_raw_logits(model, F, score))
         inner.append(dict(n_train=int(len(tr)), n_val=int(len(va)), shared_counties=len(shared)))
     if eval_mode == 'inner_ensemble':
-        raw_eval = np.mean(eval_logits, axis=0)
+        raw_evals = [np.mean(logits, axis=0) for logits in eval_logits]
     else:
         final = make_classifier(seed + 99)
         final.fit(X_pair, y_pair)
-        raw_eval = _raw_logits(final, F_eval, score)
-    ratio, platt = platt_calibrate_odds(oof, y_pair, raw_eval)
-    return ratio, dict(platt, eval_mode=eval_mode, n_originals=int(len(keep)), n_pairs=int(len(y_pair)),
-                       inner_folds=inner)
+        raw_evals = [_raw_logits(final, F, score) for F in evals]
+    platt = _fit_platt(oof, y_pair)
+    diag = dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
+                n_originals=int(len(keep)), n_pairs=int(len(y_pair)), inner_folds=inner)
+    return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +591,7 @@ class CrossFitResult:
     mu_a: dict[str, np.ndarray] = field(default_factory=dict)
     mu_d: dict[str, np.ndarray] = field(default_factory=dict)
     r_a: dict[str, np.ndarray] = field(default_factory=dict)
+    r_d: dict[str, np.ndarray] = field(default_factory=dict)    # ratio at the shifted point; r_a on non-movers
     platt: dict[str, list[dict]] = field(default_factory=dict)
     folds: list[dict] = field(default_factory=list)
 
@@ -583,11 +606,14 @@ def fit_cross_fitted_within_state(
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     all_states: Sequence[Any] | None = None, log: Callable[[str], None] | None = None,
 ) -> CrossFitResult:
-    """Out-of-fold ``mu_a``, ``mu_d`` and ``r_a`` at every target for each learner.
+    """Out-of-fold ``mu_a``, ``mu_d``, ``r_a`` and ``r_d`` at every target for each learner.
 
     Per outer fold: median imputation and state statistics come from the training
     partition only; Q trains on every training row; g trains on training targets
-    (the target law), pairing each with its shifted copy.
+    (the target law), pairing each with its shifted copy. Each g is fitted once per
+    fold and scores the factual and shifted eval rows in separate calls
+    (``F_eval_shifted``), so ``r_a`` is unchanged and ``r_d`` (the ratio at
+    ``(A + delta, X)``, equal to ``r_a`` for rows that stay) costs no extra fit.
     """
     require(np.isfinite(delta) and delta > 0, 'delta must be positive')
     names = [q.name for q in q_learners] + [g.name for g in g_learners]
@@ -608,7 +634,7 @@ def fit_cross_fitted_within_state(
     for q in q_learners:
         result.mu_a[q.name], result.mu_d[q.name] = np.zeros(n_t), np.zeros(n_t)
     for g in g_learners:
-        result.r_a[g.name], result.platt[g.name] = np.zeros(n_t), []
+        result.r_a[g.name], result.r_d[g.name], result.platt[g.name] = np.zeros(n_t), np.zeros(n_t), []
 
     for fold, (tr, ev) in enumerate(splits):
         started = time.monotonic()
@@ -651,13 +677,16 @@ def fit_cross_fitted_within_state(
             Fg_0 = encode_features_onehot(data.a[tr_t], X_tr_t, data.states[tr_t], stats_t, all_states)
             Fg_1 = encode_features_onehot(a_d[tr_t], X_tr_t, data.states[tr_t], stats_t, all_states)
             Fg_ev = encode_features_onehot(data.a[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
+            Fg_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats_t, all_states)
         for g in g_learners:
-            ratio, diag = fit_platt_calibrated_origin(
+            ratio, ratio_d, diag = fit_platt_calibrated_origin(
                 Fg_0, Fg_1, Fg_ev, data.counties[tr_t], g.factory, seed=g.seed + 10 * fold,
                 ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt, inner_splits=g.inner_splits, score=g.score,
-                eval_mode=g.eval_mode)
-            require(np.isfinite(ratio).all() and (ratio > 0).all(), f'{g.name}: invalid density ratio')
+                eval_mode=g.eval_mode, F_eval_shifted=Fg_ev_d)
+            require(np.isfinite(ratio).all() and (ratio > 0).all() and np.isfinite(ratio_d).all()
+                    and (ratio_d > 0).all(), f'{g.name}: invalid density ratio')
             result.r_a[g.name][slots] = ratio
+            result.r_d[g.name][slots] = np.where(moved_ev, ratio_d, ratio)
             result.platt[g.name].append(dict(diag, fold=fold))
 
         record['seconds'] = time.monotonic() - started
@@ -900,6 +929,37 @@ def score_within_state_estimate(
 # Orchestration
 # ---------------------------------------------------------------------------
 
+def _robustness_blocks(scored: Mapping[str, Any], y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray,
+                       r_a: np.ndarray, r_d: np.ndarray, moved: np.ndarray, delta: float, counties: np.ndarray,
+                       states: np.ndarray) -> dict:
+    """Robustness diagnostics for one scored estimate (:mod:`oxyformer.explore.robustness`).
+
+    ``cv_tmle``: identity-link CV-TMLE on the same nuisances, with county-clustered and
+    state ``CR1 + t`` inference (fixed delivered shift, as the one-step SEs);
+    ``loo_state`` / ``loo_county``: exact leave-one-group-out re-estimates per delivered
+    mmHg (``None`` with fewer than two groups); ``confounding_bounds``: Cinelli-Hazlett
+    values on the state ``CR1`` SE with ``df_eff - 1``, else the Sp-100 Conley SE with
+    county ``G_eff - 1``, and an approximate E-value on the OOF residual SD.
+    """
+    from oxyformer.explore import robustness    # lazy: robustness imports this module
+
+    delivered = float(scored['delivered_shift_mmhg'])
+    shifts = np.where(moved, float(delta), 0.0)
+    phi = (mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)
+    loo = {key: robustness.leave_one_group_out_audit(phi, groups, delivered_shift=delivered, row_shifts=shifts)
+           if len(np.unique(groups)) >= 2 else None
+           for key, groups in (('loo_state', states), ('loo_county', counties))}
+    o = scored['one_step']
+    residual_sd = float(np.sqrt(np.mean((y - mu_a) ** 2)))
+    bounds = robustness.bounds_from_inference(
+        o['per_mmhg'], o.get('se_state_cr1_per_mmhg'), o.get('state_inference', {}).get('df_eff'),
+        o['se_sp100_per_mmhg'], o['inference']['g_eff'], primary_label='state_cr1', fallback_label='conley_sp100',
+        outcome_residual_sd=residual_sd if residual_sd > 0 else None, delivered_shift_mmhg=delivered)
+    return dict(cv_tmle=robustness.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered,
+                                                        clusters=counties, states=states),
+                confounding_bounds=bounds, **loo)
+
+
 DEFAULT_COMBOS = (
     (PRIMARY_LABEL, 'A6-Q', 'A7-g'),
     ('A6-Q + B0_gbm_origin (g sensitivity)', 'A6-Q', 'B0_gbm_origin'),
@@ -923,6 +983,10 @@ def run_within_state(
     gives the state cluster labels used for state-clustered CR1 inference, allowing no-FE
     comparisons to keep geographic state clustering. The null permutes A within state
     (moved fixed), reuses the outer folds and scores its first Q with its first g.
+
+    Every scored result also carries the robustness diagnostics of
+    :func:`_robustness_blocks`: ``cv_tmle``, ``loo_state``, ``loo_county`` and
+    ``confounding_bounds``.
     """
     require(n_splits >= 2, 'at least two outer folds required')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
@@ -943,6 +1007,8 @@ def run_within_state(
         results[label] = score_within_state_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
                                                      fits.fold_ids, c_t, county_locs, delivered, flags,
                                                      moved=data.moved[target], delta=delta, states=s_t)
+        results[label].update(_robustness_blocks(results[label], y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
+                                                 fits.r_d[g], data.moved[target], delta, c_t, s_t))
     null = None
     if null_learners is not None:
         nq, ng = null_learners
@@ -957,6 +1023,9 @@ def run_within_state(
             NULL_LABEL, y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
             null.fold_ids, c_t, county_locs, null_delivered, flags, moved=moved_null[target], delta=delta,
             states=s_t)
+        results[NULL_LABEL].update(_robustness_blocks(
+            results[NULL_LABEL], y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
+            null.r_d[ng[0].name], moved_null[target], delta, c_t, s_t))
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
                 null_delivered_shift=null_delivered if null is not None else None,
                 folds=fits.folds, platt=fits.platt)
@@ -1181,7 +1250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fits, null = outcome['fits'], outcome['null']
     arrays = dict(target_ids=t_ids.astype(str), counties=data.counties[data.target], flags=flags,
                   fold_ids=fits.fold_ids, y=data.y[data.target], moved=data.moved[data.target])
-    for kind in ('mu_a', 'mu_d', 'r_a'):
+    for kind in ('mu_a', 'mu_d', 'r_a', 'r_d'):
         for name, values in getattr(fits, kind).items():
             arrays[f'{kind}__{name}'] = values
         for name, values in (getattr(null, kind).items() if null is not None else ()):
