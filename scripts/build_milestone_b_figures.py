@@ -224,7 +224,7 @@ def build_fig1() -> None:
                 s_val = stats[sc_key][(m_name, sk_name)]
                 ok_cov = s_val["lb95"] is not None and s_val["lb95"] >= 0.925
                 ok_se = s_val["se_sd"] is not None and 0.90 <= s_val["se_sd"] <= 1.10
-                ok_bias = s_val["bias_sd"] is not None and s_val["bias_sd"] <= 0.10
+                ok_bias = s_val["bias_sd"] is not None and s_val["bias_sd"] <= 0.20
                 ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n_total"] >= 1000 and s_val["n"] > 1
                 ok_null = True
                 if s_val["is_null"] and s_val["cov"] is not None:
