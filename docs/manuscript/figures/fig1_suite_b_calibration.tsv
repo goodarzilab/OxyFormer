@@ -48,27 +48,51 @@ B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	
 B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.895	proportion	empirical 95% coverage
 B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.877680385773	proportion	one-sided 95% Clopper-Pearson LB95
 B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	mean	1.03721060056	ratio	|bias|/SD=0.0571
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	mean	1.03721060056	ratio	|bias|/SD=0.0571433242717
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0571433242717	ratio	|bias|/empirical SD
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
 C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	mean	1.09748895317	ratio	|bias|/SD=0.0298
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	mean	1.09748895317	ratio	|bias|/SD=0.0298324803935
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0298324803935	ratio	|bias|/empirical SD
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
 C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	mean	1.09354551006	ratio	|bias|/SD=0.0718
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	mean	1.09354551006	ratio	|bias|/SD=0.0718431017982
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0718431017982	ratio	|bias|/empirical SD
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
 C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	1.0739672932	ratio	|bias|/SD=0.0544
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	1.0739672932	ratio	|bias|/SD=0.0543900850076
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0543900850076	ratio	|bias|/empirical SD
+C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
 C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB1_null_spatial	mean	1.06153118243	ratio	|bias|/SD=0.0632
+C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB1_null_spatial	mean	1.06153118243	ratio	|bias|/SD=0.0632082813492
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0632082813492	ratio	|bias|/empirical SD
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
 C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB2_nonlinear_interact	mean	1.10646372198	ratio	|bias|/SD=0.0268
+C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB2_nonlinear_interact	mean	1.10646372198	ratio	|bias|/SD=0.0267993183296
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0267993183296	ratio	|bias|/empirical SD
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
 C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB3_sign_changing	mean	1.08885127475	ratio	|bias|/SD=0.0343
+C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB3_sign_changing	mean	1.08885127475	ratio	|bias|/SD=0.0343481899709
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0343481899709	ratio	|bias|/empirical SD
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
 C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	1.10555263089	ratio	|bias|/SD=0.0130
+C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	1.10555263089	ratio	|bias|/SD=0.0130244296252
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0130244296252	ratio	|bias|/empirical SD
+C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
 C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	mean	0.795054244817	ratio	|bias|/SD=0.0571
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	mean	0.795054244817	ratio	|bias|/SD=0.0571433242717
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0571433242717	ratio	|bias|/empirical SD
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
 C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.853796691653	ratio	|bias|/SD=0.0298
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.853796691653	ratio	|bias|/SD=0.0298324803935
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0298324803935	ratio	|bias|/empirical SD
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
 C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	mean	0.848541609357	ratio	|bias|/SD=0.0718
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	mean	0.848541609357	ratio	|bias|/SD=0.0718431017982
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0718431017982	ratio	|bias|/empirical SD
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
 C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.813461195353	ratio	|bias|/SD=0.0544
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.813461195353	ratio	|bias|/SD=0.0543900850076
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0543900850076	ratio	|bias|/empirical SD
+C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
 C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000

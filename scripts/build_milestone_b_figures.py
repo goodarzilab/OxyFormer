@@ -271,9 +271,13 @@ def build_fig1() -> None:
                     if m == "A6+A7" and sk == "state_cr1_t" and s["bias_sd"] is not None:
                         ax_c.text(s["se_sd"] + 0.014, y, f"{s['se_sd']:.3f} (|b|={s['bias_sd']:.2f})",
                                   fontsize=6.3, color=BLUE, va="center", ha="left")
-                    rows.append(_row("C", label, "summary", sc, "mean", float(s['se_sd']), "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
+                    rows.append(_row("C", label, "summary", sc, "mean", float(s['se_sd']), "ratio", f"|bias|/SD={s['bias_sd']:.12g}"))
+                    rows.append(_row("C", f"{label} [|bias|/SD]", "summary", sc, "effect_size", float(s['bias_sd']), "ratio", "|bias|/empirical SD"))
+                    rows.append(_row("C", f"{label} [|bias|/SD]", "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
                 else:
                     rows.append(_row("C", label, "summary", sc, "mean", None, "ratio", "missing"))
+                    rows.append(_row("C", f"{label} [|bias|/SD]", "summary", sc, "effect_size", None, "ratio", "missing"))
+                    rows.append(_row("C", f"{label} [|bias|/SD]", "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
                 rows.append(_row("C", label, "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
         all_se_vals = [stats[sc][(m, sk)]["se_sd"] for sc, _ in scenarios for m, sk, *_ in series_c
                        if stats[sc][(m, sk)]["se_sd"] is not None and np.isfinite(stats[sc][(m, sk)]["se_sd"])]
