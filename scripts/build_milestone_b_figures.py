@@ -342,7 +342,7 @@ def build_fig2() -> None:
             ax_a.scatter([est], [y], color=col, marker=mk, s=36, zorder=4)
             ax_a.text(max(ci_cl[1], ci_st[1] if (show_str and ci_st) else ci_cl[1]) + 0.0025, y,
                       f"{est:+.3f}", fontsize=6.6, color=col, fontweight="bold" if idx == 0 else "normal", va="center")
-            rows.append(_row("A", lbl, "summary", "peru_hb", "effect_size", float(est), "g/dL/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("A", lbl, "summary", "peru_hb", "effect_size", float(est), "g/dL/mmHg", f"G_eff={o['inference']['g_eff']:.12g}"))
             rows.append(_row("A", lbl, "interval", "peru_hb", "ci_low", float(ci_cl[0]), "g/dL/mmHg", "PSU cluster 95% CI"))
             rows.append(_row("A", lbl, "interval", "peru_hb", "ci_high", float(ci_cl[1]), "g/dL/mmHg", "PSU cluster 95% CI"))
             rows.append(_row("A", lbl, "summary", "peru_hb", "n", peru["n_targets"], "children", f"{peru['n_clusters']} PSUs, {peru['n_strata']} depts"))
@@ -439,7 +439,7 @@ def build_fig2() -> None:
             ax_c.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_c.text(ci_cl[1] + 0.010, y, f"{est:+.3f} pp", fontsize=6.6, color=col, va="center",
                       fontweight="bold" if idx in (0, 5) else "normal")
-            rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "effect_size", float(est), "pp/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "effect_size", float(est), "pp/mmHg", f"G_eff={o['inference']['g_eff']:.12g}"))
             rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_low", float(ci_cl[0]), "pp/mmHg", "cluster 95% CI"))
             rows.append(_row("C", lbl.replace("\n", " "), "interval", "binary_birth", "ci_high", float(ci_cl[1]), "pp/mmHg", "cluster 95% CI"))
             rows.append(_row("C", lbl.replace("\n", " "), "summary", "binary_birth", "n", n_t, "births", "target births"))
@@ -514,7 +514,7 @@ def build_fig3() -> None:
             ax_a.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
             ax_a.text(label_x_3a, y, f"{est:+.2f}", fontsize=6.6, color=col, va="center", ha="left",
                       fontweight="bold" if idx in (0, 8, 9) else "normal")
-            rows.append(_row("A", lbl, "summary", sp, "effect_size", float(est), "cases/100k/mmHg", f"G_eff={o['inference']['g_eff']:.1f}"))
+            rows.append(_row("A", lbl, "summary", sp, "effect_size", float(est), "cases/100k/mmHg", f"G_eff={o['inference']['g_eff']:.12g}"))
             rows.append(_row("A", lbl, "interval", sp, "ci_low", float(ci_100[0]), "cases/100k/mmHg", "100 km Conley 95% CI"))
             rows.append(_row("A", lbl, "interval", sp, "ci_high", float(ci_100[1]), "cases/100k/mmHg", "100 km Conley 95% CI"))
             rows.append(_row("A", lbl, "summary", sp, "n", r["n_targets"], "counties", f"n_states={r['results'][P_LBL]['loo_state']['n_groups']}"))
@@ -673,9 +673,9 @@ def build_fig4() -> None:
             ax_b.text(sg + 0.4, y, f"{sg:.1f}%", fontsize=6.6, color=col, va="center",
                       fontweight="bold" if idx < 3 else "normal")
             rows.append(_row("B", "county_share", "summary", lbl, "effect_size", float(sg), "percent",
-                             f"FIPS={g}, loo={item['loo_per_mmhg']:+.4f}"))
+                             f"FIPS={g}, loo={item['loo_per_mmhg']:.12g}"))
         rows.append(_row("B", "county_share", "summary", "all_counties", "n",
-                         u_prim["one_step"]["inference"]["n_counties"], "counties", f"G_eff={g_eff_c:.2f}"))
+                         u_prim["one_step"]["inference"]["n_counties"], "counties", f"G_eff={g_eff_c:.12g}"))
         rows.append(_row("B", "county_share", "annotation", "top3_variance_share", "annotation", float(top3_pct), "percent", "sum of top 3 county variance shares"))
         max_sg_c = (top_c[0]["s_g"] * 100.0) if top_c else 0.0
         ax_b.set_yticks(y_b)
@@ -709,9 +709,13 @@ def build_fig4() -> None:
             ax_c.scatter([loo_v], [y], color=BLUE, s=34, zorder=3)
             ax_c.text(xmax_c + 0.005, y, f"{loo_v:+.4f} ({sg:.0f}%)", fontsize=6.3, color=INK, va="center", ha="left")
             rows.append(_row("C", "loo_state", "summary", f"drop_{abbr}", "effect_size", float(loo_v), "y/mmHg",
-                             f"s_g={sg:.2f}%"))
+                             f"s_g={sg:.12g}%"))
+            rows.append(_row("C", "loo_state_share", "summary", f"drop_{abbr}", "effect_size", float(sg), "percent",
+                             "state EIF variance share"))
         rows.append(_row("C", "loo_state", "summary", "all_states", "n",
-                         n_states_u, "states", f"full={full_u:+.5f}, RV_q1={rv_q1_u:.4f}, {flip_txt}"))
+                         n_states_u, "states", f"full={full_u:.12g}, RV_q1={rv_q1_u:.12g}, {flip_txt}"))
+        rows.append(_row("C", "loo_state_share", "summary", "all_states", "n",
+                         n_states_u, "states", "total US states"))
         ax_c.set_yticks(y_c)
         ax_c.set_yticklabels([f"Drop {STATE_ABBR.get(x['group'], x['group'])}" for x in top_s], fontsize=6.8)
         ax_c.set_xlim(xmin_c, xmax_c + 0.027)
