@@ -118,18 +118,19 @@ def build_fig1() -> None:
             psi_vec = np.array([r["models"][m]["psi_true"] for r in ok_recs], dtype=float)
             psi0 = float(np.mean(psi_vec)) if n_ok > 0 else 0.0
             sd = float(np.std(est - psi_vec, ddof=1)) if n_ok > 1 else 0.0
-            bias_sd = abs(float(np.mean(est - psi_vec))) / sd if (n_ok > 1 and sd > 0) else float("inf")
+            bias_sd = abs(float(np.mean(est - psi_vec))) / sd if (n_ok > 1 and sd > 0) else None
             for se_key in ("state_cr1_t", "state", "sp100"):
                 se = np.array([r["models"][m]["se"][se_key] for r in ok_recs], dtype=float)
                 crit = (np.array([r["models"][m]["crit"]["state_cr1_t"] for r in ok_recs], dtype=float)
                         if se_key == "state_cr1_t" else np.full(n_ok, 1.95996398454))
                 cov = int(np.sum(np.abs(est - psi_vec) <= crit * se)) if n_ok > 0 else 0
                 lb95 = float(beta_dist.ppf(0.05, cov, n_ok - cov + 1)) if cov > 0 else 0.0
+                se_sd = float(np.mean(se)) / sd if (n_ok > 1 and sd > 0) else None
                 stats[sc][(m, se_key)] = dict(
                     n=n_ok, n_total=n_total, n_fail=n_fail, fail_ub95=fail_ub95,
                     cov=cov / n_ok if n_ok else 0.0, lb95=lb95,
-                    se_sd=float(np.mean(se)) / sd if (n_ok > 1 and sd > 0) else float("inf"),
-                    bias_sd=bias_sd, psi0=psi0, is_null=bool(n_ok > 0 and np.all(np.abs(psi_vec) < 1e-12)),
+                    se_sd=se_sd, bias_sd=bias_sd, psi0=psi0,
+                    is_null=bool(n_ok > 0 and np.all(np.abs(psi_vec) < 1e-12)),
                 )
 
     rows: list[dict] = []
@@ -186,8 +187,8 @@ def build_fig1() -> None:
             for sc_key, _ in scenarios:
                 s_val = stats[sc_key][(m_name, sk_name)]
                 ok_cov = s_val["lb95"] >= 0.925
-                ok_se = 0.90 <= s_val["se_sd"] <= 1.10
-                ok_bias = s_val["bias_sd"] <= 0.10
+                ok_se = s_val["se_sd"] is not None and 0.90 <= s_val["se_sd"] <= 1.10
+                ok_bias = s_val["bias_sd"] is not None and s_val["bias_sd"] <= 0.10
                 ok_fail = s_val["fail_ub95"] <= 0.01 and s_val["n_total"] >= 1000 and s_val["n"] > 1
                 ok_null = True
                 if s_val["is_null"]:
@@ -247,17 +248,23 @@ def build_fig1() -> None:
             for idx, (sc, _) in enumerate(scenarios):
                 s = stats[sc][(m, sk)]
                 y = y_base[idx] + off
-                ax_c.plot([1.0, s["se_sd"]], [y, y], color=arc.tint(col, 0.45), lw=1.2, zorder=2)
-                ax_c.scatter([s["se_sd"]], [y], color=col, marker=mk, s=28, zorder=3)
-                if m == "A6+A7" and sk == "state_cr1_t":
-                    ax_c.text(s["se_sd"] + 0.014, y, f"{s['se_sd']:.3f} (|b|={s['bias_sd']:.2f})",
-                              fontsize=6.3, color=BLUE, va="center", ha="left")
-                rows.append(_row("C", label, "summary", sc, "mean", f"{s['se_sd']:.4f}", "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
-                rows.append(_row("C", label, "summary", sc, "n", s["n"], "repetitions", "fresh independent reps"))
-        all_se_vals = [stats[sc][(m, sk)]["se_sd"] for sc, _ in scenarios for m, sk, *_ in series_c]
+                if s["se_sd"] is not None and np.isfinite(s["se_sd"]):
+                    ax_c.plot([1.0, s["se_sd"]], [y, y], color=arc.tint(col, 0.45), lw=1.2, zorder=2)
+                    ax_c.scatter([s["se_sd"]], [y], color=col, marker=mk, s=28, zorder=3)
+                    if m == "A6+A7" and sk == "state_cr1_t" and s["bias_sd"] is not None:
+                        ax_c.text(s["se_sd"] + 0.014, y, f"{s['se_sd']:.3f} (|b|={s['bias_sd']:.2f})",
+                                  fontsize=6.3, color=BLUE, va="center", ha="left")
+                    rows.append(_row("C", label, "summary", sc, "mean", f"{s['se_sd']:.4f}", "ratio", f"|bias|/SD={s['bias_sd']:.4f}"))
+                else:
+                    rows.append(_row("C", label, "summary", sc, "mean", None, "ratio", "missing"))
+                rows.append(_row("C", label, "summary", sc, "n", s["n"], "repetitions", f"n_total={s['n_total']}"))
+        all_se_vals = [stats[sc][(m, sk)]["se_sd"] for sc, _ in scenarios for m, sk, *_ in series_c
+                       if stats[sc][(m, sk)]["se_sd"] is not None and np.isfinite(stats[sc][(m, sk)]["se_sd"])]
+        se_lo = min(0.75, min(all_se_vals) - 0.04) if all_se_vals else 0.75
+        se_hi = max(1.36, max(all_se_vals) + 0.24) if all_se_vals else 1.36
         ax_c.set_yticks(y_base)
         ax_c.set_yticklabels(["SB1", "SB2", "SB3", "SB4"])
-        ax_c.set_xlim(min(0.75, min(all_se_vals) - 0.04), max(1.36, max(all_se_vals) + 0.24))
+        ax_c.set_xlim(se_lo, se_hi)
         ax_c.set_ylim(-0.55, 3.58)
         ax_c.set_xlabel("Mean estimated SE / empirical SD")
 
