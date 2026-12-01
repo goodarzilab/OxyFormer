@@ -1,0 +1,74 @@
+panel	series	record	item	quantity	value	unit	note
+A	pipeline_schematic	schematic	oxyformer_v2_pipeline	none	NA		no numerical values
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB1_null_spatial	mean	0.9750	proportion	empirical 95% coverage
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB1_null_spatial	ci_low	0.9653	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB2_nonlinear_interact	mean	0.9780	proportion	empirical 95% coverage
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB2_nonlinear_interact	ci_low	0.9687	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB3_sign_changing	mean	0.9740	proportion	empirical 95% coverage
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB3_sign_changing	ci_low	0.9641	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	0.9760	proportion	empirical 95% coverage
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB4_flag3_heterosked_spatial	ci_low	0.9664	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB1_null_spatial	mean	0.9690	proportion	empirical 95% coverage
+B	A6+GBM (state CR1+t, 2/4 PASS)	interval	SB1_null_spatial	ci_low	0.9584	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB2_nonlinear_interact	mean	0.9820	proportion	empirical 95% coverage
+B	A6+GBM (state CR1+t, 2/4 PASS)	interval	SB2_nonlinear_interact	ci_low	0.9734	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB3_sign_changing	mean	0.9790	proportion	empirical 95% coverage
+B	A6+GBM (state CR1+t, 2/4 PASS)	interval	SB3_sign_changing	ci_low	0.9699	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	0.9790	proportion	empirical 95% coverage
+B	A6+GBM (state CR1+t, 2/4 PASS)	interval	SB4_flag3_heterosked_spatial	ci_low	0.9699	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+GBM (state CR1+t, 2/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB1_null_spatial	mean	0.8970	proportion	empirical 95% coverage
+B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB1_null_spatial	ci_low	0.8798	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.9190	proportion	empirical 95% coverage
+B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB2_nonlinear_interact	ci_low	0.9034	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB3_sign_changing	mean	0.9060	proportion	empirical 95% coverage
+B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB3_sign_changing	ci_low	0.8894	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.9170	proportion	empirical 95% coverage
+B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.9012	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB1_null_spatial	mean	0.8750	proportion	empirical 95% coverage
+B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB1_null_spatial	ci_low	0.8565	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.9010	proportion	empirical 95% coverage
+B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB2_nonlinear_interact	ci_low	0.8841	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB3_sign_changing	mean	0.9010	proportion	empirical 95% coverage
+B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB3_sign_changing	ci_low	0.8841	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.8950	proportion	empirical 95% coverage
+B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.8777	proportion	one-sided 95% Clopper-Pearson LB95
+B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	mean	1.0372	ratio	|bias|/SD=0.0571
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	mean	1.0975	ratio	|bias|/SD=0.0298
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	mean	1.0935	ratio	|bias|/SD=0.0718
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	1.0740	ratio	|bias|/SD=0.0544
+C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB1_null_spatial	mean	1.0615	ratio	|bias|/SD=0.0632
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB2_nonlinear_interact	mean	1.1065	ratio	|bias|/SD=0.0268
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB3_sign_changing	mean	1.0889	ratio	|bias|/SD=0.0343
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	1.1056	ratio	|bias|/SD=0.0130
+C	A6+GBM state CR1+t (2/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	mean	0.7951	ratio	|bias|/SD=0.0571
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	fresh independent reps
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.8538	ratio	|bias|/SD=0.0298
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	fresh independent reps
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	mean	0.8485	ratio	|bias|/SD=0.0718
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	fresh independent reps
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.8135	ratio	|bias|/SD=0.0544
+C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	fresh independent reps

@@ -1,0 +1,47 @@
+panel	series	record	item	quantity	value	unit	note
+A	unit_scale: A6+A7 (1-step)	summary	usaleep	effect_size	0.03621	y/mmHg	1step
+A	unit_scale: A6+A7 (1-step)	interval	usaleep	ci_low	-0.00488	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+A7 (1-step)	interval	usaleep	ci_high	0.07730	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+A7 (1-step)	summary	usaleep	n	36384	tracts	target tracts
+A	unit_scale: A6+A7 (CV-TMLE)	summary	usaleep	effect_size	0.03590	y/mmHg	tmle
+A	unit_scale: A6+A7 (CV-TMLE)	interval	usaleep	ci_low	-0.00547	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+A7 (CV-TMLE)	interval	usaleep	ci_high	0.07727	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+A7 (CV-TMLE)	summary	usaleep	n	36384	tracts	target tracts
+A	unit_scale: A6+GBM	summary	usaleep	effect_size	0.04185	y/mmHg	1step
+A	unit_scale: A6+GBM	interval	usaleep	ci_low	-0.00127	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+GBM	interval	usaleep	ci_high	0.08497	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: A6+GBM	summary	usaleep	n	36384	tracts	target tracts
+A	unit_scale: GBM+GBM	summary	usaleep	effect_size	0.04144	y/mmHg	1step
+A	unit_scale: GBM+GBM	interval	usaleep	ci_low	-0.00364	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: GBM+GBM	interval	usaleep	ci_high	0.08652	y/mmHg	state_cr1_t 95% CI
+A	unit_scale: GBM+GBM	summary	usaleep	n	36384	tracts	target tracts
+A	exact sens.: A6+A7 (1-step)	summary	usaleep	effect_size	0.05939	y/mmHg	1step
+A	exact sens.: A6+A7 (1-step)	interval	usaleep	ci_low	0.01381	y/mmHg	state_cr1_t 95% CI
+A	exact sens.: A6+A7 (1-step)	interval	usaleep	ci_high	0.10498	y/mmHg	state_cr1_t 95% CI
+A	exact sens.: A6+A7 (1-step)	summary	usaleep	n	25471	tracts	target tracts
+A	exact sens.: A6+A7 (CV-TMLE)	summary	usaleep	effect_size	0.06134	y/mmHg	tmle
+A	exact sens.: A6+A7 (CV-TMLE)	interval	usaleep	ci_low	0.01636	y/mmHg	state_cr1_t 95% CI
+A	exact sens.: A6+A7 (CV-TMLE)	interval	usaleep	ci_high	0.10633	y/mmHg	state_cr1_t 95% CI
+A	exact sens.: A6+A7 (CV-TMLE)	summary	usaleep	n	25471	tracts	target tracts
+A	NULL permuted-A (unit_scale)	summary	usaleep	effect_size	0.01201	y/mmHg	1step
+A	NULL permuted-A (unit_scale)	interval	usaleep	ci_low	-0.00837	y/mmHg	state_cr1_t 95% CI
+A	NULL permuted-A (unit_scale)	interval	usaleep	ci_high	0.03239	y/mmHg	state_cr1_t 95% CI
+A	NULL permuted-A (unit_scale)	summary	usaleep	n	36384	tracts	target tracts
+B	county_share	summary	Los Angeles, CA	effect_size	13.199	percent	FIPS=06037, loo=+0.0294
+B	county_share	summary	San Bernardino, CA	effect_size	10.711	percent	FIPS=06071, loo=+0.0421
+B	county_share	summary	Kern, CA	effect_size	6.261	percent	FIPS=06029, loo=+0.0407
+B	county_share	summary	Greenville, SC	effect_size	4.761	percent	FIPS=45045, loo=+0.0323
+B	county_share	summary	Allegheny, PA	effect_size	4.239	percent	FIPS=42003, loo=+0.0399
+B	county_share	summary	Wichita, TX	effect_size	3.225	percent	FIPS=48485, loo=+0.0394
+B	county_share	summary	St. Louis, MN	effect_size	2.668	percent	FIPS=27137, loo=+0.0391
+B	county_share	summary	San Diego, CA	effect_size	2.471	percent	FIPS=06073, loo=+0.0334
+B	county_share	summary	all_counties	n	2574	counties	target counties
+C	loo_state	summary	drop_OH	effect_size	0.02718	y/mmHg	s_g=24.82%
+C	loo_state	summary	drop_TX	effect_size	0.04336	y/mmHg	s_g=14.09%
+C	loo_state	summary	drop_WI	effect_size	0.03016	y/mmHg	s_g=11.38%
+C	loo_state	summary	drop_CA	effect_size	0.03048	y/mmHg	s_g=7.57%
+C	loo_state	summary	drop_NY	effect_size	0.04076	y/mmHg	s_g=6.14%
+C	loo_state	summary	drop_TN	effect_size	0.04007	y/mmHg	s_g=4.60%
+C	loo_state	summary	drop_VA	effect_size	0.03943	y/mmHg	s_g=3.28%
+C	loo_state	summary	drop_IN	effect_size	0.03305	y/mmHg	s_g=3.23%
+C	loo_state	summary	all_states	n	48	states	0 sign flips
