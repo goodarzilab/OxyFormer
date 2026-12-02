@@ -1,0 +1,197 @@
+panel	series	record	item	quantity	value	unit	note
+A	IHD (I20-I25) [A6+A7]	summary	ihd_d5_c3	effect_size	-0.470568459989	ASMR/mmHg	G_eff=33.2298445567
+A	IHD (I20-I25) [A6+A7]	summary	ihd_d5_c3	n	1305	municipalities	target municipalities
+A	IHD (I20-I25) [Conley 100km CI]	interval	ihd_d5_c3	ci_low	-0.940761053722	ASMR/mmHg	100 km Conley 95% CI
+A	IHD (I20-I25) [Conley 100km CI]	interval	ihd_d5_c3	ci_high	-0.000375866254895	ASMR/mmHg	100 km Conley 95% CI
+A	IHD (I20-I25) [state CR1+t CI]	interval	ihd_d5_c3	ci_low	-1.19010364377	ASMR/mmHg	24-state CR1+t 95% CI
+A	IHD (I20-I25) [state CR1+t CI]	interval	ihd_d5_c3	ci_high	0.248966723795	ASMR/mmHg	24-state CR1+t 95% CI
+A	IHD (I20-I25) [CV-TMLE]	summary	ihd_d5_c3	effect_size	-0.430059171368	ASMR/mmHg	pooled scalar CV-TMLE
+A	IHD (I20-I25) [CV-TMLE]	summary	ihd_d5_c3	n	1305	municipalities	target municipalities
+A	IHD (I20-I25) [NULL]	summary	ihd_d5_c3	effect_size	-0.240585847263	ASMR/mmHg	within-state permuted-A
+A	IHD (I20-I25) [NULL]	summary	ihd_d5_c3	n	1305	municipalities	target municipalities
+A	COPD (J40-J47) [A6+A7]	summary	copd_d5_c3	effect_size	0.130837448717	ASMR/mmHg	G_eff=39.9758497543
+A	COPD (J40-J47) [A6+A7]	summary	copd_d5_c3	n	1305	municipalities	target municipalities
+A	COPD (J40-J47) [Conley 100km CI]	interval	copd_d5_c3	ci_low	-0.00656914533756	ASMR/mmHg	100 km Conley 95% CI
+A	COPD (J40-J47) [Conley 100km CI]	interval	copd_d5_c3	ci_high	0.268244042771	ASMR/mmHg	100 km Conley 95% CI
+A	COPD (J40-J47) [state CR1+t CI]	interval	copd_d5_c3	ci_low	-0.0896582673092	ASMR/mmHg	24-state CR1+t 95% CI
+A	COPD (J40-J47) [state CR1+t CI]	interval	copd_d5_c3	ci_high	0.351333164742	ASMR/mmHg	24-state CR1+t 95% CI
+A	COPD (J40-J47) [CV-TMLE]	summary	copd_d5_c3	effect_size	0.227111675826	ASMR/mmHg	pooled scalar CV-TMLE
+A	COPD (J40-J47) [CV-TMLE]	summary	copd_d5_c3	n	1305	municipalities	target municipalities
+A	COPD (J40-J47) [NULL]	summary	copd_d5_c3	effect_size	0.0011705529297	ASMR/mmHg	within-state permuted-A
+A	COPD (J40-J47) [NULL]	summary	copd_d5_c3	n	1305	municipalities	target municipalities
+A	Stroke (I60-I69) [A6+A7]	summary	stroke_d5_c3	effect_size	-0.0749963772547	ASMR/mmHg	G_eff=35.8729321921
+A	Stroke (I60-I69) [A6+A7]	summary	stroke_d5_c3	n	1305	municipalities	target municipalities
+A	Stroke (I60-I69) [Conley 100km CI]	interval	stroke_d5_c3	ci_low	-0.233928061334	ASMR/mmHg	100 km Conley 95% CI
+A	Stroke (I60-I69) [Conley 100km CI]	interval	stroke_d5_c3	ci_high	0.0839353068248	ASMR/mmHg	100 km Conley 95% CI
+A	Stroke (I60-I69) [state CR1+t CI]	interval	stroke_d5_c3	ci_low	-0.215434668093	ASMR/mmHg	24-state CR1+t 95% CI
+A	Stroke (I60-I69) [state CR1+t CI]	interval	stroke_d5_c3	ci_high	0.0654419135839	ASMR/mmHg	24-state CR1+t 95% CI
+A	Stroke (I60-I69) [CV-TMLE]	summary	stroke_d5_c3	effect_size	0.0400326534139	ASMR/mmHg	pooled scalar CV-TMLE
+A	Stroke (I60-I69) [CV-TMLE]	summary	stroke_d5_c3	n	1305	municipalities	target municipalities
+A	Stroke (I60-I69) [NULL]	summary	stroke_d5_c3	effect_size	-0.134038382049	ASMR/mmHg	within-state permuted-A
+A	Stroke (I60-I69) [NULL]	summary	stroke_d5_c3	n	1305	municipalities	target municipalities
+A	Lung cancer (C33-C34) [A6+A7]	summary	lung_cancer_d5_c3	effect_size	-0.0102929006345	ASMR/mmHg	G_eff=28.9181247422
+A	Lung cancer (C33-C34) [A6+A7]	summary	lung_cancer_d5_c3	n	1305	municipalities	target municipalities
+A	Lung cancer (C33-C34) [Conley 100km CI]	interval	lung_cancer_d5_c3	ci_low	-0.0523622749382	ASMR/mmHg	100 km Conley 95% CI
+A	Lung cancer (C33-C34) [Conley 100km CI]	interval	lung_cancer_d5_c3	ci_high	0.0317764736693	ASMR/mmHg	100 km Conley 95% CI
+A	Lung cancer (C33-C34) [state CR1+t CI]	interval	lung_cancer_d5_c3	ci_low	-0.069196539967	ASMR/mmHg	24-state CR1+t 95% CI
+A	Lung cancer (C33-C34) [state CR1+t CI]	interval	lung_cancer_d5_c3	ci_high	0.048610738698	ASMR/mmHg	24-state CR1+t 95% CI
+A	Lung cancer (C33-C34) [CV-TMLE]	summary	lung_cancer_d5_c3	effect_size	0.0228444416054	ASMR/mmHg	pooled scalar CV-TMLE
+A	Lung cancer (C33-C34) [CV-TMLE]	summary	lung_cancer_d5_c3	n	1305	municipalities	target municipalities
+A	Lung cancer (C33-C34) [NULL]	summary	lung_cancer_d5_c3	effect_size	-0.0189196341381	ASMR/mmHg	within-state permuted-A
+A	Lung cancer (C33-C34) [NULL]	summary	lung_cancer_d5_c3	n	1305	municipalities	target municipalities
+A	Diabetes (E10-E14) [A6+A7]	summary	diabetes_d5_c3	effect_size	0.0273346882145	ASMR/mmHg	G_eff=23.9234856161
+A	Diabetes (E10-E14) [A6+A7]	summary	diabetes_d5_c3	n	1305	municipalities	target municipalities
+A	Diabetes (E10-E14) [Conley 100km CI]	interval	diabetes_d5_c3	ci_low	-0.439126113474	ASMR/mmHg	100 km Conley 95% CI
+A	Diabetes (E10-E14) [Conley 100km CI]	interval	diabetes_d5_c3	ci_high	0.493795489902	ASMR/mmHg	100 km Conley 95% CI
+A	Diabetes (E10-E14) [state CR1+t CI]	interval	diabetes_d5_c3	ci_low	-0.769585135328	ASMR/mmHg	24-state CR1+t 95% CI
+A	Diabetes (E10-E14) [state CR1+t CI]	interval	diabetes_d5_c3	ci_high	0.824254511757	ASMR/mmHg	24-state CR1+t 95% CI
+A	Diabetes (E10-E14) [CV-TMLE]	summary	diabetes_d5_c3	effect_size	0.173539292017	ASMR/mmHg	pooled scalar CV-TMLE
+A	Diabetes (E10-E14) [CV-TMLE]	summary	diabetes_d5_c3	n	1305	municipalities	target municipalities
+A	Diabetes (E10-E14) [NULL]	summary	diabetes_d5_c3	effect_size	0.0478103942598	ASMR/mmHg	within-state permuted-A
+A	Diabetes (E10-E14) [NULL]	summary	diabetes_d5_c3	n	1305	municipalities	target municipalities
+A	Breast (F, neg. ctrl) [A6+A7]	summary	breast_negctrl_d5_c3	effect_size	-0.0252752552392	ASMR/mmHg	G_eff=46.6323860772
+A	Breast (F, neg. ctrl) [A6+A7]	summary	breast_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Breast (F, neg. ctrl) [Conley 100km CI]	interval	breast_negctrl_d5_c3	ci_low	-0.100020093508	ASMR/mmHg	100 km Conley 95% CI
+A	Breast (F, neg. ctrl) [Conley 100km CI]	interval	breast_negctrl_d5_c3	ci_high	0.0494695830293	ASMR/mmHg	100 km Conley 95% CI
+A	Breast (F, neg. ctrl) [state CR1+t CI]	interval	breast_negctrl_d5_c3	ci_low	-0.0993515440239	ASMR/mmHg	24-state CR1+t 95% CI
+A	Breast (F, neg. ctrl) [state CR1+t CI]	interval	breast_negctrl_d5_c3	ci_high	0.0488010335455	ASMR/mmHg	24-state CR1+t 95% CI
+A	Breast (F, neg. ctrl) [CV-TMLE]	summary	breast_negctrl_d5_c3	effect_size	-0.00254201171591	ASMR/mmHg	pooled scalar CV-TMLE
+A	Breast (F, neg. ctrl) [CV-TMLE]	summary	breast_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Breast (F, neg. ctrl) [NULL]	summary	breast_negctrl_d5_c3	effect_size	0.0120077349135	ASMR/mmHg	within-state permuted-A
+A	Breast (F, neg. ctrl) [NULL]	summary	breast_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Prostate (M, neg. ctrl) [A6+A7]	summary	prostate_negctrl_d5_c3	effect_size	0.0307411275164	ASMR/mmHg	G_eff=36.6047342538
+A	Prostate (M, neg. ctrl) [A6+A7]	summary	prostate_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Prostate (M, neg. ctrl) [Conley 100km CI]	interval	prostate_negctrl_d5_c3	ci_low	-0.0675056826991	ASMR/mmHg	100 km Conley 95% CI
+A	Prostate (M, neg. ctrl) [Conley 100km CI]	interval	prostate_negctrl_d5_c3	ci_high	0.128987937732	ASMR/mmHg	100 km Conley 95% CI
+A	Prostate (M, neg. ctrl) [state CR1+t CI]	interval	prostate_negctrl_d5_c3	ci_low	-0.235174658917	ASMR/mmHg	24-state CR1+t 95% CI
+A	Prostate (M, neg. ctrl) [state CR1+t CI]	interval	prostate_negctrl_d5_c3	ci_high	0.29665691395	ASMR/mmHg	24-state CR1+t 95% CI
+A	Prostate (M, neg. ctrl) [CV-TMLE]	summary	prostate_negctrl_d5_c3	effect_size	0.115771919804	ASMR/mmHg	pooled scalar CV-TMLE
+A	Prostate (M, neg. ctrl) [CV-TMLE]	summary	prostate_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Prostate (M, neg. ctrl) [NULL]	summary	prostate_negctrl_d5_c3	effect_size	-0.0233022200777	ASMR/mmHg	within-state permuted-A
+A	Prostate (M, neg. ctrl) [NULL]	summary	prostate_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Colorectal (neg. ctrl) [A6+A7]	summary	colorectal_negctrl_d5_c3	effect_size	0.00245499695126	ASMR/mmHg	G_eff=31.4900458401
+A	Colorectal (neg. ctrl) [A6+A7]	summary	colorectal_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Colorectal (neg. ctrl) [Conley 100km CI]	interval	colorectal_negctrl_d5_c3	ci_low	-0.0423086891076	ASMR/mmHg	100 km Conley 95% CI
+A	Colorectal (neg. ctrl) [Conley 100km CI]	interval	colorectal_negctrl_d5_c3	ci_high	0.0472186830101	ASMR/mmHg	100 km Conley 95% CI
+A	Colorectal (neg. ctrl) [state CR1+t CI]	interval	colorectal_negctrl_d5_c3	ci_low	-0.0682876571912	ASMR/mmHg	24-state CR1+t 95% CI
+A	Colorectal (neg. ctrl) [state CR1+t CI]	interval	colorectal_negctrl_d5_c3	ci_high	0.0731976510938	ASMR/mmHg	24-state CR1+t 95% CI
+A	Colorectal (neg. ctrl) [CV-TMLE]	summary	colorectal_negctrl_d5_c3	effect_size	0.0165185898552	ASMR/mmHg	pooled scalar CV-TMLE
+A	Colorectal (neg. ctrl) [CV-TMLE]	summary	colorectal_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	Colorectal (neg. ctrl) [NULL]	summary	colorectal_negctrl_d5_c3	effect_size	-0.0344083120613	ASMR/mmHg	within-state permuted-A
+A	Colorectal (neg. ctrl) [NULL]	summary	colorectal_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	External acc. (neg. ctrl) [A6+A7]	summary	external_negctrl_d5_c3	effect_size	0.0983899459512	ASMR/mmHg	G_eff=27.3389478359
+A	External acc. (neg. ctrl) [A6+A7]	summary	external_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	External acc. (neg. ctrl) [Conley 100km CI]	interval	external_negctrl_d5_c3	ci_low	-0.080025616366	ASMR/mmHg	100 km Conley 95% CI
+A	External acc. (neg. ctrl) [Conley 100km CI]	interval	external_negctrl_d5_c3	ci_high	0.276805508268	ASMR/mmHg	100 km Conley 95% CI
+A	External acc. (neg. ctrl) [state CR1+t CI]	interval	external_negctrl_d5_c3	ci_low	-0.186274898907	ASMR/mmHg	24-state CR1+t 95% CI
+A	External acc. (neg. ctrl) [state CR1+t CI]	interval	external_negctrl_d5_c3	ci_high	0.383054790809	ASMR/mmHg	24-state CR1+t 95% CI
+A	External acc. (neg. ctrl) [CV-TMLE]	summary	external_negctrl_d5_c3	effect_size	0.292234266927	ASMR/mmHg	pooled scalar CV-TMLE
+A	External acc. (neg. ctrl) [CV-TMLE]	summary	external_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	External acc. (neg. ctrl) [NULL]	summary	external_negctrl_d5_c3	effect_size	0.0433080541714	ASMR/mmHg	within-state permuted-A
+A	External acc. (neg. ctrl) [NULL]	summary	external_negctrl_d5_c3	n	1305	municipalities	target municipalities
+A	All-cause [A6+A7]	summary	all_cause_d5_c3	effect_size	-0.133197700661	ASMR/mmHg	Conley_SE=0.534487692773, NULL=-0.165797055503
+A	All-cause [A6+A7]	summary	all_cause_d5_c3	n	1305	municipalities	target municipalities
+A	All-cause [state CR1+t CI]	interval	all_cause_d5_c3	ci_low	-3.38077043066	ASMR/mmHg	24-state CR1+t
+A	All-cause [state CR1+t CI]	interval	all_cause_d5_c3	ci_high	3.11437502934	ASMR/mmHg	24-state CR1+t
+B	IHD: primary d5 c3	summary	ihd_d5_c3	effect_size	-0.470568459989	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	IHD: primary d5 c3	summary	ihd_d5_c3	n	1305	municipalities	target municipalities
+B	IHD: primary d5 c3 [Conley CI]	interval	ihd_d5_c3	ci_low	-0.940761053722	ASMR/mmHg	100 km Conley
+B	IHD: primary d5 c3 [Conley CI]	interval	ihd_d5_c3	ci_high	-0.000375866254895	ASMR/mmHg	100 km Conley
+B	IHD: primary d5 c3 [stCR1 CI]	interval	ihd_d5_c3	ci_low	-1.19010364377	ASMR/mmHg	24-state CR1+t
+B	IHD: primary d5 c3 [stCR1 CI]	interval	ihd_d5_c3	ci_high	0.248966723795	ASMR/mmHg	24-state CR1+t
+B	IHD: A6+GBM (d5 c3)	summary	ihd_d5_c3	effect_size	-0.387566243807	ASMR/mmHg	A6-Q + B0_gbm_origin (g sensitivity)
+B	IHD: A6+GBM (d5 c3)	summary	ihd_d5_c3	n	1305	municipalities	target municipalities
+B	IHD: A6+GBM (d5 c3) [Conley CI]	interval	ihd_d5_c3	ci_low	-0.840597705161	ASMR/mmHg	100 km Conley
+B	IHD: A6+GBM (d5 c3) [Conley CI]	interval	ihd_d5_c3	ci_high	0.0654652175473	ASMR/mmHg	100 km Conley
+B	IHD: A6+GBM (d5 c3) [stCR1 CI]	interval	ihd_d5_c3	ci_low	-1.0019336268	ASMR/mmHg	24-state CR1+t
+B	IHD: A6+GBM (d5 c3) [stCR1 CI]	interval	ihd_d5_c3	ci_high	0.226801139188	ASMR/mmHg	24-state CR1+t
+B	IHD: tight d2 c2	summary	ihd_d2_c2	effect_size	-0.365254860067	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	IHD: tight d2 c2	summary	ihd_d2_c2	n	942	municipalities	target municipalities
+B	IHD: tight d2 c2 [Conley CI]	interval	ihd_d2_c2	ci_low	-1.06589770232	ASMR/mmHg	100 km Conley
+B	IHD: tight d2 c2 [Conley CI]	interval	ihd_d2_c2	ci_high	0.335387982191	ASMR/mmHg	100 km Conley
+B	IHD: tight d2 c2 [stCR1 CI]	interval	ihd_d2_c2	ci_low	-1.22345549765	ASMR/mmHg	24-state CR1+t
+B	IHD: tight d2 c2 [stCR1 CI]	interval	ihd_d2_c2	ci_high	0.492945777516	ASMR/mmHg	24-state CR1+t
+B	IHD: 2018-2019 adj.	summary	ihd_1819_d5_c3	effect_size	-0.432717029305	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	IHD: 2018-2019 adj.	summary	ihd_1819_d5_c3	n	1305	municipalities	target municipalities
+B	IHD: 2018-2019 adj. [Conley CI]	interval	ihd_1819_d5_c3	ci_low	-1.00732433876	ASMR/mmHg	100 km Conley
+B	IHD: 2018-2019 adj. [Conley CI]	interval	ihd_1819_d5_c3	ci_high	0.141890280152	ASMR/mmHg	100 km Conley
+B	IHD: 2018-2019 adj. [stCR1 CI]	interval	ihd_1819_d5_c3	ci_low	-2.25220232032	ASMR/mmHg	24-state CR1+t
+B	IHD: 2018-2019 adj. [stCR1 CI]	interval	ihd_1819_d5_c3	ci_high	1.38676826171	ASMR/mmHg	24-state CR1+t
+B	COPD: primary d5 c3	summary	copd_d5_c3	effect_size	0.130837448717	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	COPD: primary d5 c3	summary	copd_d5_c3	n	1305	municipalities	target municipalities
+B	COPD: primary d5 c3 [Conley CI]	interval	copd_d5_c3	ci_low	-0.00656914533756	ASMR/mmHg	100 km Conley
+B	COPD: primary d5 c3 [Conley CI]	interval	copd_d5_c3	ci_high	0.268244042771	ASMR/mmHg	100 km Conley
+B	COPD: primary d5 c3 [stCR1 CI]	interval	copd_d5_c3	ci_low	-0.0896582673092	ASMR/mmHg	24-state CR1+t
+B	COPD: primary d5 c3 [stCR1 CI]	interval	copd_d5_c3	ci_high	0.351333164742	ASMR/mmHg	24-state CR1+t
+B	COPD: A6+GBM (d5 c3)	summary	copd_d5_c3	effect_size	0.143120890416	ASMR/mmHg	A6-Q + B0_gbm_origin (g sensitivity)
+B	COPD: A6+GBM (d5 c3)	summary	copd_d5_c3	n	1305	municipalities	target municipalities
+B	COPD: A6+GBM (d5 c3) [Conley CI]	interval	copd_d5_c3	ci_low	0.0146725520351	ASMR/mmHg	100 km Conley
+B	COPD: A6+GBM (d5 c3) [Conley CI]	interval	copd_d5_c3	ci_high	0.271569228798	ASMR/mmHg	100 km Conley
+B	COPD: A6+GBM (d5 c3) [stCR1 CI]	interval	copd_d5_c3	ci_low	-0.0296059489698	ASMR/mmHg	24-state CR1+t
+B	COPD: A6+GBM (d5 c3) [stCR1 CI]	interval	copd_d5_c3	ci_high	0.315847729802	ASMR/mmHg	24-state CR1+t
+B	COPD: tight d2 c2	summary	copd_d2_c2	effect_size	0.098869404562	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	COPD: tight d2 c2	summary	copd_d2_c2	n	942	municipalities	target municipalities
+B	COPD: tight d2 c2 [Conley CI]	interval	copd_d2_c2	ci_low	-0.105451375013	ASMR/mmHg	100 km Conley
+B	COPD: tight d2 c2 [Conley CI]	interval	copd_d2_c2	ci_high	0.303190184137	ASMR/mmHg	100 km Conley
+B	COPD: tight d2 c2 [stCR1 CI]	interval	copd_d2_c2	ci_low	-0.272294817312	ASMR/mmHg	24-state CR1+t
+B	COPD: tight d2 c2 [stCR1 CI]	interval	copd_d2_c2	ci_high	0.470033626436	ASMR/mmHg	24-state CR1+t
+B	COPD: 2018-2019 adj.	summary	copd_1819_d5_c3	effect_size	0.186821596996	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	COPD: 2018-2019 adj.	summary	copd_1819_d5_c3	n	1305	municipalities	target municipalities
+B	COPD: 2018-2019 adj. [Conley CI]	interval	copd_1819_d5_c3	ci_low	-0.0114343666858	ASMR/mmHg	100 km Conley
+B	COPD: 2018-2019 adj. [Conley CI]	interval	copd_1819_d5_c3	ci_high	0.385077560679	ASMR/mmHg	100 km Conley
+B	COPD: 2018-2019 adj. [stCR1 CI]	interval	copd_1819_d5_c3	ci_low	-0.261646257611	ASMR/mmHg	24-state CR1+t
+B	COPD: 2018-2019 adj. [stCR1 CI]	interval	copd_1819_d5_c3	ci_high	0.635289451604	ASMR/mmHg	24-state CR1+t
+B	Lung: tight d2 c2 *	summary	lung_cancer_d2_c2	effect_size	-0.067547747376	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	Lung: tight d2 c2 *	summary	lung_cancer_d2_c2	n	942	municipalities	target municipalities
+B	Lung: tight d2 c2 * [Conley CI]	interval	lung_cancer_d2_c2	ci_low	-0.137820362522	ASMR/mmHg	100 km Conley
+B	Lung: tight d2 c2 * [Conley CI]	interval	lung_cancer_d2_c2	ci_high	0.00272486777024	ASMR/mmHg	100 km Conley
+B	Lung: tight d2 c2 * [stCR1 CI]	interval	lung_cancer_d2_c2	ci_low	-0.128232240583	ASMR/mmHg	24-state CR1+t
+B	Lung: tight d2 c2 * [stCR1 CI]	interval	lung_cancer_d2_c2	ci_high	-0.00686325416922	ASMR/mmHg	24-state CR1+t
+B	Lung: A6+GBM (d2 c2)	summary	lung_cancer_d2_c2	effect_size	-0.0689903217966	ASMR/mmHg	A6-Q + B0_gbm_origin (g sensitivity)
+B	Lung: A6+GBM (d2 c2)	summary	lung_cancer_d2_c2	n	942	municipalities	target municipalities
+B	Lung: A6+GBM (d2 c2) [Conley CI]	interval	lung_cancer_d2_c2	ci_low	-0.127686502277	ASMR/mmHg	100 km Conley
+B	Lung: A6+GBM (d2 c2) [Conley CI]	interval	lung_cancer_d2_c2	ci_high	-0.010294141316	ASMR/mmHg	100 km Conley
+B	Lung: A6+GBM (d2 c2) [stCR1 CI]	interval	lung_cancer_d2_c2	ci_low	-0.148525036301	ASMR/mmHg	24-state CR1+t
+B	Lung: A6+GBM (d2 c2) [stCR1 CI]	interval	lung_cancer_d2_c2	ci_high	0.0105443927078	ASMR/mmHg	24-state CR1+t
+B	Lung: primary d5 c3	summary	lung_cancer_d5_c3	effect_size	-0.0102929006345	ASMR/mmHg	A6-Q + A7-g (primary TabICLv2)
+B	Lung: primary d5 c3	summary	lung_cancer_d5_c3	n	1305	municipalities	target municipalities
+B	Lung: primary d5 c3 [Conley CI]	interval	lung_cancer_d5_c3	ci_low	-0.0523622749382	ASMR/mmHg	100 km Conley
+B	Lung: primary d5 c3 [Conley CI]	interval	lung_cancer_d5_c3	ci_high	0.0317764736693	ASMR/mmHg	100 km Conley
+B	Lung: primary d5 c3 [stCR1 CI]	interval	lung_cancer_d5_c3	ci_low	-0.069196539967	ASMR/mmHg	24-state CR1+t
+B	Lung: primary d5 c3 [stCR1 CI]	interval	lung_cancer_d5_c3	ci_high	0.048610738698	ASMR/mmHg	24-state CR1+t
+C	IHD (d5 c3)	summary	ihd_d5_c3	effect_size	-0.470568459989	ASMR/mmHg	RV_q1=0.597606757819, flips=False
+C	IHD (d5 c3)	summary	ihd_d5_c3	n	24	states	supported Mexican states
+C	IHD (d5 c3) [LOO range]	interval	ihd_d5_c3	ci_low	-0.613067740678	ASMR/mmHg	min leave-one-state-out
+C	IHD (d5 c3) [LOO range]	interval	ihd_d5_c3	ci_high	-0.33148380391	ASMR/mmHg	max leave-one-state-out
+C	IHD (d2 c2)	summary	ihd_d2_c2	effect_size	-0.365254860067	ASMR/mmHg	RV_q1=0.438064377198, flips=False
+C	IHD (d2 c2)	summary	ihd_d2_c2	n	24	states	supported Mexican states
+C	IHD (d2 c2) [LOO range]	interval	ihd_d2_c2	ci_low	-0.53262557001	ASMR/mmHg	min leave-one-state-out
+C	IHD (d2 c2) [LOO range]	interval	ihd_d2_c2	ci_high	-0.189800681788	ASMR/mmHg	max leave-one-state-out
+C	COPD (d5 c3)	summary	copd_d5_c3	effect_size	0.130837448717	ASMR/mmHg	RV_q1=0.572080112063, flips=False
+C	COPD (d5 c3)	summary	copd_d5_c3	n	24	states	supported Mexican states
+C	COPD (d5 c3) [LOO range]	interval	copd_d5_c3	ci_low	0.0908932204856	ASMR/mmHg	min leave-one-state-out
+C	COPD (d5 c3) [LOO range]	interval	copd_d5_c3	ci_high	0.176809838825	ASMR/mmHg	max leave-one-state-out
+C	COPD (18-19)	summary	copd_1819_d5_c3	effect_size	0.186821596996	ASMR/mmHg	RV_q1=0.498261352211, flips=False
+C	COPD (18-19)	summary	copd_1819_d5_c3	n	24	states	supported Mexican states
+C	COPD (18-19) [LOO range]	interval	copd_1819_d5_c3	ci_low	0.112163194746	ASMR/mmHg	min leave-one-state-out
+C	COPD (18-19) [LOO range]	interval	copd_1819_d5_c3	ci_high	0.267026532145	ASMR/mmHg	max leave-one-state-out
+C	Lung (d2 c2)	summary	lung_cancer_d2_c2	effect_size	-0.067547747376	ASMR/mmHg	RV_q1=0.6655434647, flips=False
+C	Lung (d2 c2)	summary	lung_cancer_d2_c2	n	24	states	supported Mexican states
+C	Lung (d2 c2) [LOO range]	interval	lung_cancer_d2_c2	ci_low	-0.0822352486446	ASMR/mmHg	min leave-one-state-out
+C	Lung (d2 c2) [LOO range]	interval	lung_cancer_d2_c2	ci_high	-0.0548497207315	ASMR/mmHg	max leave-one-state-out
+C	Breast (ctrl)	summary	breast_negctrl_d5_c3	effect_size	-0.0252752552392	ASMR/mmHg	RV_q1=0.318667076772, flips=False
+C	Breast (ctrl)	summary	breast_negctrl_d5_c3	n	24	states	supported Mexican states
+C	Breast (ctrl) [LOO range]	interval	breast_negctrl_d5_c3	ci_low	-0.0428070800381	ASMR/mmHg	min leave-one-state-out
+C	Breast (ctrl) [LOO range]	interval	breast_negctrl_d5_c3	ci_high	-0.0122728273861	ASMR/mmHg	max leave-one-state-out
+C	Prostate (ctrl)	summary	prostate_negctrl_d5_c3	effect_size	0.0307411275164	ASMR/mmHg	RV_q1=0.268499092845, flips=True
+C	Prostate (ctrl)	summary	prostate_negctrl_d5_c3	n	24	states	supported Mexican states
+C	Prostate (ctrl) [LOO range]	interval	prostate_negctrl_d5_c3	ci_low	-0.010720192475	ASMR/mmHg	min leave-one-state-out
+C	Prostate (ctrl) [LOO range]	interval	prostate_negctrl_d5_c3	ci_high	0.0662124405292	ASMR/mmHg	max leave-one-state-out
+C	Colorectal (ctrl)	summary	colorectal_negctrl_d5_c3	effect_size	0.00245499695126	ASMR/mmHg	RV_q1=0.0559146373736, flips=True
+C	Colorectal (ctrl)	summary	colorectal_negctrl_d5_c3	n	24	states	supported Mexican states
+C	Colorectal (ctrl) [LOO range]	interval	colorectal_negctrl_d5_c3	ci_low	-0.00787949809088	ASMR/mmHg	min leave-one-state-out
+C	Colorectal (ctrl) [LOO range]	interval	colorectal_negctrl_d5_c3	ci_high	0.0181814692285	ASMR/mmHg	max leave-one-state-out
+C	External (ctrl)	summary	external_negctrl_d5_c3	effect_size	0.0983899459512	ASMR/mmHg	RV_q1=0.443737892278, flips=False
+C	External (ctrl)	summary	external_negctrl_d5_c3	n	24	states	supported Mexican states
+C	External (ctrl) [LOO range]	interval	external_negctrl_d5_c3	ci_low	0.0518084198419	ASMR/mmHg	min leave-one-state-out
+C	External (ctrl) [LOO range]	interval	external_negctrl_d5_c3	ci_high	0.158003491682	ASMR/mmHg	max leave-one-state-out
