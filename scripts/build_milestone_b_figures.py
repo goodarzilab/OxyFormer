@@ -845,7 +845,7 @@ def build_fig5() -> None:
         ax_a.set_xlabel("WHO-ASMR change (deaths / 100k / mmHg)\nThick = 100 km Conley; thin = 24-state CR1+t")
         ax_a.text(
             0.02, 0.02,
-            f"All-cause (off-scale, null):\n{ac['per_mmhg']:+.3f} (Conley SE {ac['se_sp100_per_mmhg']:.2f})\nstCR1 [{ac['ci95_state_cr1_t_per_mmhg'][0]:+.2f}, {ac['ci95_state_cr1_t_per_mmhg'][1]:+.2f}]\nNULL {ac_n:+.3f}",
+            f"All-cause (off-scale):\n{ac['per_mmhg']:+.3f} (Conley SE {ac['se_sp100_per_mmhg']:.3f})\nstCR1 [{ac['ci95_state_cr1_t_per_mmhg'][0]:+.2f}, {ac['ci95_state_cr1_t_per_mmhg'][1]:+.2f}]\nNULL {ac_n:+.3f}",
             transform=ax_a.transAxes, fontsize=5.8, color=INK, ha="left", va="bottom",
             bbox=dict(boxstyle="round,pad=0.25", facecolor=arc.ARC_PASTELS["neutral_grey"], edgecolor=SLATE_LT, lw=0.6),
         )
