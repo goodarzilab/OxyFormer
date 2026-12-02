@@ -1,0 +1,353 @@
+"""Offline tests of the exploratory Mexico EDR module: CPU only, synthetic data, no tabicl."""
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.linear_model import LinearRegression, LogisticRegression
+
+from oxyformer.explore import anchors as an
+from oxyformer.explore import mexico_edr as mx
+from oxyformer.explore import within_state as ws
+
+W = mx.WHO_2000_2025_WEIGHTS
+
+
+# ---------------------------------------------------------------------------
+# Coding helpers
+# ---------------------------------------------------------------------------
+
+def test_parse_inegi_dms_signs_and_strict_ranges():
+    assert mx.parse_inegi_dms('19°25\'57.5" N') == pytest.approx(19 + 25 / 60 + 57.5 / 3600)
+    assert mx.parse_inegi_dms('99°07\'59.4" W') == pytest.approx(-(99 + 7 / 60 + 59.4 / 3600))
+    assert mx.parse_inegi_dms('102°19\'45.852" W') == pytest.approx(-102.329403333)
+    assert mx.parse_inegi_dms('0°30\'00" S') == pytest.approx(-0.5)
+    assert np.isnan(mx.parse_inegi_dms(None)) and np.isnan(mx.parse_inegi_dms(np.nan))
+    assert np.isnan(mx.parse_inegi_dms('  '))
+    for bad in ('91°00\'00" N', '180°00\'01" W', '19°60\'00" N', '19°25\'60" N', '19.43', '19°25\'57.5"',
+                'abc', '19°25\'57.5" Q'):
+        with pytest.raises(ValueError):
+            mx.parse_inegi_dms(bad)
+    assert mx.parse_inegi_dms('90°00\'00" S') == -90.0 and mx.parse_inegi_dms('180°00\'00" E') == 180.0
+
+
+def test_map_edr_age_bin_hours_days_months_years_and_unknown():
+    codes = [1001, 1098, 2001, 2098, 3001, 3098, 4001, 4004, 4005, 4067, 4084, 4085, 4110, 4125, 4126, 4998,
+             1099, 9999, 'abc', None, '4023\t', '4000']
+    expect = [0, 0, 0, 0, 0, 0, 0, 0, 1, 13, 16, 17, 17, 17, -1, -1, -1, -1, -1, -1, 4, -1]
+    assert mx.map_edr_age_bin(pd.Series(codes, dtype=object)).tolist() == expect
+
+
+def test_classify_cie10_causes_ranges_and_sex_gating():
+    rows = [  # (cause, sex, expected positive masks besides all_cause)
+        ('I219', 1, {'ihd', 'all_cause_male'}), ('i25', 2, {'ihd', 'all_cause_female'}),
+        ('I26X', 1, {'all_cause_male'}),
+        ('I600', 2, {'stroke', 'all_cause_female'}), ('I69', 9, {'stroke'}), ('I70', 9, set()),
+        ('C33', 1, {'lung_cancer', 'all_cause_male'}), ('C349', 9, {'lung_cancer'}), ('C32', 9, set()),
+        ('J40', 9, {'copd'}), ('J47', 9, {'copd'}), ('J48', 9, set()),
+        ('E10', 9, {'diabetes'}), ('E149', 9, {'diabetes'}), ('E15', 9, set()),
+        ('C509', 2, {'breast_cancer_f', 'all_cause_female'}), ('C509', 1, {'all_cause_male'}), ('C50', 9, set()),
+        ('C61X', 1, {'prostate_cancer_m', 'all_cause_male'}), ('C61', 2, {'all_cause_female'}),
+        ('C18', 9, {'colorectal_cancer'}), ('C219', 9, {'colorectal_cancer'}), ('C22', 9, set()),
+        ('V00', 9, {'external_accidents'}), ('V010', 9, {'external_accidents'}), ('W99', 9, {'external_accidents'}),
+        ('X00', 9, {'external_accidents'}), ('X599', 9, {'external_accidents'}),
+        ('X600', 9, set()), ('X840', 9, set()), ('X850', 9, set()), ('Y09', 9, set()), ('U07', 9, set()),
+        (None, 9, set()), ('', 1, {'all_cause_male'}), ('9ZZ', 9, set()),
+    ]
+    masks = mx.classify_cie10_causes([r[0] for r in rows], [r[1] for r in rows])
+    assert tuple(masks) == mx.CAUSES and masks['all_cause'].all()
+    for i, (code, sex, expected) in enumerate(rows):
+        got = {c for c, m in masks.items() if m[i] and c != 'all_cause'}
+        assert got == expected, (code, sex, got)
+    with pytest.raises(ValueError, match='misaligned'):
+        mx.classify_cie10_causes(['I21', 'I22'], [1])
+
+
+# ---------------------------------------------------------------------------
+# Age standardization
+# ---------------------------------------------------------------------------
+
+def test_who_weights_are_the_normalized_2000_2025_standard():
+    assert len(W) == len(mx.AGE_BINS) == 18 and W.sum() == pytest.approx(1.0, abs=1e-15)
+    assert mx.AGE_BINS[0] == 'P_0A4' and mx.AGE_BINS[-1] == 'P_85YMAS'
+    assert W[0] == pytest.approx(8860 / 100035) and W[-1] == pytest.approx(635 / 100035)
+    assert (np.diff(W) < 0).all()
+
+
+def test_compute_direct_who_asmr_exact_and_min_weight_coverage():
+    pop = np.full(18, 1000.0)
+    counts = np.zeros(18)
+    counts[13] = 10.0
+    assert mx.compute_direct_who_asmr(counts, pop, years=5) == pytest.approx(1e5 * W[13] * 10 / 5000)
+    # Constant age-specific rate -> ASMR equals that rate whatever the weights.
+    assert mx.compute_direct_who_asmr(pop * 0.002 * 5, pop, years=5) == pytest.approx(200.0)
+    # Zero-population 85+ bin: its weight (0.6%) drops out and the rest is renormalized.
+    pop85 = pop.copy()
+    pop85[17] = 0.0
+    c = np.full(18, 5.0)
+    c[17] = 99.0                                     # deaths in an empty bin cannot form a rate
+    expect = 1e5 * (W[:17] * 5.0 / 5000).sum() / W[:17].sum()
+    assert mx.compute_direct_who_asmr(c, pop85, years=5) == pytest.approx(expect)
+    # Below the coverage threshold -> NaN; exact threshold behaviour on a 2-D batch.
+    sparse = pop.copy()
+    sparse[:3] = 0.0                                 # drop ~26% of the standard weight
+    out = mx.compute_direct_who_asmr(np.stack([c, c, c]), np.stack([pop, pop85, sparse]), years=5)
+    assert out.shape == (3,) and np.isfinite(out[:2]).all() and np.isnan(out[2])
+    cov = W[3:].sum()
+    assert np.isfinite(mx.compute_direct_who_asmr(c, sparse, years=5, min_weight_coverage=cov))
+    assert np.isnan(mx.compute_direct_who_asmr(c, sparse, years=5, min_weight_coverage=cov + 1e-6))
+    assert np.isnan(mx.compute_direct_who_asmr(np.zeros(18), np.zeros(18), years=5))
+    for bad in (dict(counts=-c, populations=pop), dict(counts=c[:17], populations=pop[:17]),
+                dict(counts=c, populations=pop * np.nan)):
+        with pytest.raises(ValueError):
+            mx.compute_direct_who_asmr(bad['counts'], bad['populations'], years=5)
+    with pytest.raises(ValueError):
+        mx.compute_direct_who_asmr(c, pop, years=0)
+
+
+# ---------------------------------------------------------------------------
+# Guardrails
+# ---------------------------------------------------------------------------
+
+def test_forbidden_covariates_and_spec_registry():
+    for col in ('PCON_DISC', 'PCON_LIMI', 'PCLIM_PMEN', 'PSIND_LIM', 'asmr_all_cause', 'asmr1819_ihd',
+                'deaths_ihd', 'age_cov', 'PCDISC_MOT'):
+        with pytest.raises(ValueError, match='forbidden'):
+            mx.validate_mexico_spec('asmr_ihd', ['mean_schooling', col])
+    with pytest.raises(ValueError, match='listed as a covariate'):
+        mx.validate_mexico_spec('mean_schooling', ['mean_schooling'])
+    with pytest.raises(ValueError, match='duplicate'):
+        mx.validate_mexico_spec('asmr_ihd', ['log_pop', 'log_pop'])
+    assert len(mx.PRIMARY_COVS) == 24 == len(set(mx.PRIMARY_COVS))
+    mx.validate_mexico_spec('asmr_all_cause', mx.PRIMARY_COVS)
+    assert len(mx.MEXICO_SPECS) == 27 == len({s.name for s in mx.MEXICO_SPECS})
+    for spec in mx.MEXICO_SPECS:
+        mx.validate_mexico_spec(spec.outcome, spec.covariates)
+        assert spec.min_age_cov == 0.95
+    by_name = {s.name: s for s in mx.MEXICO_SPECS}
+    assert by_name['all_cause_d5_c3'].run_null and not by_name['all_cause_male_d5_c3'].run_null
+    assert by_name['external_negctrl_d5_c3'].outcome == 'asmr_external_accidents'
+    assert by_name['all_cause_all2466_d5_c3'].min_pop == 0
+    assert (by_name['ihd_d2_c2'].delta, by_name['ihd_d2_c2'].caliper) == (2.0, 2.0)
+    assert 'social_security_share' not in by_name['all_cause_drop_health'].covariates
+
+
+# ---------------------------------------------------------------------------
+# Panel construction
+# ---------------------------------------------------------------------------
+
+def _total_row(ent, mun, pop, age_scale=1.0):
+    row = dict(ENTIDAD=f'{ent:02d}', MUN=f'{mun:03d}', LOC='0000', LONGITUD='', LATITUD='', ALTITUD='',
+               POBTOT=pop, POBMAS=pop // 2, POBFEM=pop - pop // 2, GRAPROES=9.5, PRO_OCUP_C=1.1)
+    for b in mx.AGE_BINS:
+        n = pop / 18 * age_scale
+        row[b], row[f'{b}_M'], row[f'{b}_F'] = n, n / 2, n / 2
+    for num, den in mx._RATIOS.values():
+        row[den] = pop
+        row[num] = pop // 4
+    return row
+
+
+def _loc_row(ent, mun, loc, pop, alt, lat, lon):
+    return dict(ENTIDAD=f'{ent:02d}', MUN=f'{mun:03d}', LOC=f'{loc:04d}', POBTOT=pop, ALTITUD=alt,
+                LATITUD=f'{lat}°00\'00" N', LONGITUD=f'{lon}°00\'00" W')
+
+
+def synthetic_iter():
+    rows = [
+        dict(ENTIDAD='00', MUN='000', LOC='0000', POBTOT=10**8),                  # national total: ignored
+        dict(ENTIDAD='01', MUN='000', LOC='0000', POBTOT=10**6),                  # state total: ignored
+        _total_row(1, 1, 4100), _total_row(1, 2, 3600, age_scale=0.5), _total_row(2, 1, 1800),
+        _loc_row(1, 1, 1, 3000, 0, 20, 100), _loc_row(1, 1, 2, 1000, 3000, 24, 104),
+        dict(ENTIDAD='01', MUN='001', LOC='9998', POBTOT=100, ALTITUD='', LATITUD='', LONGITUD=''),
+        _loc_row(1, 1, 3, 0, 4000, 30, 110),                                      # unpopulated: ignored
+        _loc_row(1, 2, 1, 3600, 2240, 19, 99),
+        _loc_row(2, 1, 1, 1000, 1000, 25, 103), _loc_row(2, 1, 2, 800, '*', 26, 104),   # no altitude
+    ]
+    return pd.DataFrame(rows).rename(columns={'ENTIDAD': '﻿ENTIDAD'})
+
+
+def synthetic_edr():
+    # (ent, mun, occ, reg, edad, sexo, cause)
+    lower = pd.DataFrame([
+        ('01\t', '001\t', 2016, 2016, 4067, 1, 'I219'),     # kept: ihd, male, bin 13
+        ('01\t', '001\t', 2016, 2018, 2005, 2, 'C509'),     # kept at lag 2: breast, bin 0
+        ('01\t', '001\t', 2016, 2019, 4067, 1, 'I219'),     # lag 3: dropped
+        ('01\t', '001\t', 2019, 2018, 4067, 1, 'I219'),     # registered before occurrence: dropped
+        ('01\t', '001\t', 2014, 2015, 4067, 1, 'I219'),     # outside occurrence years
+        ('01\t', '001\t', 9999, 2017, 4067, 1, 'I219'),     # unknown occurrence year
+        ('01\t', '001\t', 2018, 2019, 4998, 1, 'X599'),     # kept, unknown age: never counted in deaths
+    ], columns=['ent_resid', 'mun_resid', 'anio_ocur', 'anio_regis', 'edad', 'sexo', 'causa_def'])
+    upper = pd.DataFrame([
+        (1, 1, 2019, 2019, 4040, 2, 'X590'),                # kept: accident, female, bin 8
+        (1, 1, 2018, 2018, 4040, 1, 'X600'),                # kept: self-harm is not an accident
+        (1, 2, 2017, 2017, 4090, 9, 'J449'),                # kept: copd, unknown sex
+        (33, 1, 2017, 2017, 4050, 1, 'I219'),               # foreign residence
+        (1, 999, 2017, 2017, 4050, 1, 'I219'),              # unknown municipality
+        (99, 999, 2017, 2017, 4050, 1, 'I219'),             # unknown state
+        (5, 1, 2017, 2017, 4050, 1, 'I219'),                # domestic but absent from ITER
+        (5, 1, 2015, 2016, 4050, 2, 'I219'),
+    ], columns=['ENT_RESID', 'MUN_RESID', 'ANIO_OCUR', 'ANIO_REGIS', 'EDAD', 'SEXO', 'CAUSA_DEF'])
+    return [lower, upper]
+
+
+@pytest.fixture(scope='module')
+def built():
+    return mx.build_municipality_panel(synthetic_iter(), synthetic_edr())
+
+
+def test_panel_transform_before_aggregate_exposure_and_locality_summaries(built):
+    panel = built[0].set_index('muni_id')
+    assert panel.index.tolist() == ['01001', '01002', '02001'] and panel['state_id'].tolist() == ['01', '01', '02']
+    m = panel.loc['01001']
+    transform_first = (3000 * an.elevation_m_to_pio2_deficit_mmhg(0.0) + 1000 * an.elevation_m_to_pio2_deficit_mmhg(
+        3000.0)) / 4000
+    assert m[mx.EXPOSURE_COL] == pytest.approx(transform_first, rel=1e-12)
+    assert m[mx.EXPOSURE_COL] == pytest.approx(an.population_weighted_pio2_deficit([0, 3000], [3000, 1000]))
+    aggregate_first = an.aggregate_then_transform_pio2_deficit([0, 3000], [3000, 1000])
+    # Strict Jensen gap for mixed-elevation localities: the deficit is concave, so averaging elevation
+    # first overstates the exposure (anchors.jensen_gap_mmhg = transform-first - aggregate-first < 0).
+    assert aggregate_first - m[mx.EXPOSURE_COL] > 0.5
+    assert an.jensen_gap_mmhg([0, 3000], [3000, 1000]) < 0
+    assert m['elevation_mean_m'] == pytest.approx(750.0)
+    assert (m['lat'], m['lon']) == (pytest.approx(21.0), pytest.approx(-101.0))
+    assert m['urban_share'] == pytest.approx(3000 / 4100) and m['n_localities'] == 2
+    assert m['exposure_pop_share'] == pytest.approx(4000 / 4100)
+    # Single-elevation municipality: no gap; a locality without altitude is left out of the exposure only.
+    assert panel.loc['01002', mx.EXPOSURE_COL] == pytest.approx(float(an.elevation_m_to_pio2_deficit_mmhg(2240.0)))
+    s = panel.loc['02001']
+    assert s[mx.EXPOSURE_COL] == pytest.approx(float(an.elevation_m_to_pio2_deficit_mmhg(1000.0)))
+    assert s['lat'] == pytest.approx((1000 * 25 + 800 * 26) / 1800) and s['urban_share'] == 0.0
+    assert s['exposure_pop_share'] == pytest.approx(1000 / 1800)
+
+
+def test_panel_covariates_age_coverage_and_no_forbidden_columns(built):
+    panel = built[0].set_index('muni_id')
+    assert set(mx.PRIMARY_COVS) <= set(panel.columns)
+    assert panel.loc['01001', 'illiteracy_share'] == pytest.approx(1025 / 4100)
+    assert panel.loc['01001', 'log_pop'] == pytest.approx(np.log(4100))
+    assert panel.loc['01001', 'mean_schooling'] == 9.5 and panel.loc['01001', 'persons_per_room'] == 1.1
+    assert panel['age_cov'].tolist() == pytest.approx([1.0, 0.5, 1.0])
+    assert not {'PCON_DISC', 'PCON_LIMI'} & set(panel.columns)
+
+
+def test_panel_residence_lag_window_cause_aggregation_and_audit(built):
+    panel, audit = built
+    p = panel.set_index('muni_id')
+    assert p.loc['01001', 'deaths_all_cause'] == 4 and p.loc['01002', 'deaths_all_cause'] == 1
+    assert p.loc['02001', 'deaths_all_cause'] == 0
+    assert p.loc['01001', ['deaths_ihd', 'deaths_breast_cancer_f', 'deaths_external_accidents',
+                           'deaths_all_cause_male', 'deaths_all_cause_female']].tolist() == [1, 1, 1, 2, 2]
+    assert p.loc['01002', ['deaths_copd', 'deaths_all_cause_male', 'deaths_all_cause_female']].tolist() == [1, 0, 0]
+    # Exact direct ASMR from the census bins (both-sex 4100 / 18, sex-specific half of that).
+    both, half = 4100 / 18, 4100 / 36
+    assert p.loc['01001', 'asmr_ihd'] == pytest.approx(1e5 * W[13] / (both * 5))
+    assert p.loc['01001', 'asmr_breast_cancer_f'] == pytest.approx(1e5 * W[0] / (half * 5))
+    assert p.loc['01001', 'asmr_all_cause_male'] == pytest.approx(1e5 * (W[13] + W[8]) / (half * 5))
+    # The 2018-2019 window keeps only the 2018 self-harm and 2019 accident deaths (years = 2).
+    assert p.loc['01001', 'asmr1819_all_cause'] == pytest.approx(1e5 * 2 * W[8] / (both * 2))
+    assert p.loc['01001', 'asmr1819_ihd'] == 0.0
+    assert audit['exploratory'] is True and audit['certifies_release_criteria'] is False
+    assert audit['n_records'] == 15 and audit['n_unknown_occurrence_year'] == 1
+    assert audit['n_outside_occurrence_years'] == 1 and audit['n_outside_lag_window'] == 2
+    assert audit['n_kept'] == 11 and audit['n_unknown_or_foreign_residence'] == 3
+    assert audit['n_unmatched_domestic'] == 2 and audit['unmatched_domestic_munis'] == {'05001': 2}
+    assert audit['n_matched'] == 6 and audit['n_unknown_age'] == 1 and audit['n_unknown_sex'] == 1
+    assert audit['n_age_known_deaths'] == 5 and audit['n_munis_age_cov_below_min'] == 1
+    assert audit['exposure_population_share'] == pytest.approx((4000 + 3600 + 1000) / (4100 + 3600 + 1800))
+    json.dumps(audit)
+
+
+def test_lag_window_is_occ_le_reg_le_occ_plus_max_lag():
+    edr = pd.DataFrame({'ENT_RESID': 1, 'MUN_RESID': 1, 'ANIO_OCUR': 2016, 'ANIO_REGIS': [2015, 2016, 2017, 2018, 2019],
+                        'EDAD': 4050, 'SEXO': 1, 'CAUSA_DEF': 'I219'})
+    kept = {lag: mx.build_municipality_panel(synthetic_iter(), [edr], max_lag=lag)[1]['n_kept'] for lag in (0, 1, 2, 5)}
+    assert kept == {0: 1, 1: 2, 2: 3, 5: 4}
+    with pytest.raises(ValueError):
+        mx.build_municipality_panel(synthetic_iter(), [edr], max_lag=-1)
+    with pytest.raises(ValueError, match='sensitivity_years'):
+        mx.build_municipality_panel(synthetic_iter(), [edr], sensitivity_years=(2019, 2020))
+    with pytest.raises(ValueError, match='missing columns'):
+        mx.build_municipality_panel(synthetic_iter(), [edr.drop(columns='EDAD')])
+
+
+# ---------------------------------------------------------------------------
+# End to end
+# ---------------------------------------------------------------------------
+
+def synthetic_panel(seed=11, n_states=4, n_munis=40):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for s in range(n_states):
+        for m in range(n_munis):
+            a = 3.0 * s + rng.uniform(0.0, 10.0)
+            school, logp = rng.normal(9.0, 1.0), rng.normal(9.0, 0.5)
+            row = dict(muni_id=f'{s + 1:02d}{m + 1:03d}', state_id=f'{s + 1:02d}', pop_total=5000.0,
+                       lat=19.0 + s + 0.01 * m, lon=-99.0 - 0.01 * m, pio2_deficit_mmhg=a, mean_schooling=school,
+                       log_pop=logp, asmr_all_cause=400.0 + 2.0 * a - 8.0 * school + rng.normal(0.0, 3.0))
+            row.update({b: 5000.0 / 18 for b in mx.AGE_BINS})
+            rows.append(row)
+    df = pd.DataFrame(rows)
+    df.loc[df.index % 10 == 3, list(mx.AGE_BINS)] *= 0.5       # broken age reporting: age_cov 0.5
+    df.loc[df.index % 10 == 7, 'pop_total'] = 1500.0            # below min_pop (age_cov > 1 is irrelevant)
+    return df
+
+
+def learners():
+    return ([ws.QLearner('A6-Q', lambda s: LinearRegression(), seed=0)],
+            [ws.GLearner('A7-g', lambda s: LogisticRegression(max_iter=500), seed=0)])
+
+
+def test_run_mexico_spec_end_to_end_with_mocked_learners():
+    df = synthetic_panel()
+    q, g = learners()
+    combos = [(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    spec = mx.MexicoSpec('all_cause_synthetic', 'asmr_all_cause', ('mean_schooling', 'log_pop'), delta=1.0,
+                         bin_width=1.0, caliper=3.0, run_null=True)
+    run = mx.run_mexico_spec(df, spec, q_learners=q, g_learners=g, null_learners=(q, g), combos=combos, n_splits=3)
+    assert run['exploratory'] is True and run['certifies_release_criteria'] is False
+    assert run['note'] == mx.EXPLORATORY_NOTE and run['effect_release_authorized'] is False
+    assert run['n_panel'] == 160 and run['n_excluded_min_pop'] == 16 and run['n_excluded_age_cov'] == 16
+    assert run['n_input'] == 128 and 0 < run['n_movers'] <= run['n_targets'] and run['n_states'] == 4
+    assert set(run['results']) == {ws.PRIMARY_LABEL, ws.NULL_LABEL}
+    r = run['results'][ws.PRIMARY_LABEL]
+    o = r['one_step']
+    assert np.isfinite(o['per_mmhg']) and o['per_mmhg'] == pytest.approx(2.0, abs=1.0)
+    assert o['state_inference']['n_states'] == 4 and o['se_state_cr1_per_mmhg'] > 0
+    assert len(o['ci95_state_cr1_t_per_mmhg']) == 2
+    assert r['cv_tmle']['status'] == 'converged' and np.isfinite(r['cv_tmle']['cv_tmle_per_mmhg'])
+    assert r['loo_state']['n_groups'] == 4
+    assert r['loo_state']['min_loo_per_mmhg'] <= o['per_mmhg'] <= r['loo_state']['max_loo_per_mmhg']
+    assert r['confounding_bounds']['method'] == 'cinelli_hazlett_2020'
+    assert r['confounding_bounds']['se_source'] in ('state_cr1', 'conley_sp100')    # 4 states: CR1 df may fall back
+    assert 0 <= r['confounding_bounds']['rv_q1'] <= 1
+    assert json.loads(json.dumps(run))['spec']['covariates'] == ['mean_schooling', 'log_pop']
+    md = mx.format_mexico_markdown([run])
+    assert mx.EXPLORATORY_NOTE in md and '`all_cause_synthetic`' in md and '128 (16)' in md
+
+    # Outcome-blind exclusion: wild outcomes in the age_cov < 0.95 municipalities change nothing.
+    wild = df.copy()
+    broken = mx.age_coverage(wild) < 0.95
+    assert int(broken.sum()) == 16
+    wild.loc[broken, 'asmr_all_cause'] = 1e6
+    rerun = mx.run_mexico_spec(wild, spec._replace(run_null=False), q_learners=q, g_learners=g, combos=combos,
+                               n_splits=3)
+    assert rerun['results'][ws.PRIMARY_LABEL]['one_step']['per_mmhg'] == pytest.approx(o['per_mmhg'], rel=1e-12)
+    # Relaxing the filter admits them (and then the outlier does move the estimate).
+    relaxed = mx.run_mexico_spec(wild, spec._replace(run_null=False, min_age_cov=0.0), q_learners=q, g_learners=g,
+                                 combos=combos, n_splits=3)
+    assert relaxed['n_input'] == 144 and relaxed['n_excluded_age_cov'] == 0
+
+
+def test_run_mexico_spec_refuses_forbidden_or_missing_columns_before_fitting():
+    q, g = learners()
+    df = synthetic_panel().assign(PCON_DISC=0.05)
+    with pytest.raises(ValueError, match='forbidden'):
+        mx.run_mexico_spec(df, mx.MexicoSpec('bad', 'asmr_all_cause', ('mean_schooling', 'PCON_DISC')),
+                           q_learners=q, g_learners=g)
+    with pytest.raises(ValueError, match='forbidden'):
+        mx.run_mexico_spec(df.assign(deaths_ihd=1), mx.MexicoSpec('bad', 'asmr_all_cause', ('deaths_ihd',)),
+                           q_learners=q, g_learners=g)
+    with pytest.raises(ValueError, match='missing columns'):
+        mx.run_mexico_spec(df, mx.MexicoSpec('bad', 'asmr_all_cause', ('mean_schooling', 'internet_share')),
+                           q_learners=q, g_learners=g)
