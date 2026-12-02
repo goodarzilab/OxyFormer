@@ -1,9 +1,10 @@
-"""Build Milestone B publication figures (Figures 1-4) directly from verified JSON/JSONL outputs.
+"""Build publication figures (Figures 1-5) directly from verified JSON/JSONL outputs.
 
 Uses convey-figure's Arc style (`arc_style_context`) and validated exporter
 (`export_figure`: PDF + EPS + UTF-8 source-data TSV + 220-DPI PNG preview).
 Every numerical value plotted is loaded directly from verified Suite B (3ea25a1,
-4x1,000 reps) and Milestone A (PR #113, commit 41a4d8c) artifacts.
+4x1,000 reps), Milestone A (PR #113, commit 1432e6b), and Milestone C Mexico EDR
+(PR #115, commit 43312cc, Slurm 181226 / W&B qzoiinu8) artifacts.
 """
 from __future__ import annotations
 
@@ -68,6 +69,7 @@ def _load_convey_modules(convey_scripts: Path | None = None) -> None:
 
 SUITE_B_DIR = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/suite-b-2026-11-28/cert_3ea25a1_4x1000")
 MA_DIR = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/milestone-a-2026-12-01")
+MEX_JSON = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/mexico-edr-2026-12-02/packaged_run/mexico_edr_packaged_readout.json")
 OUT_DIR = Path("/mnt/weka/home/hgoodarzi/oxyformer-swarm/.swarm/final-cells/milestone-b-2026-12-01/figures")
 
 STATE_ABBR = {
@@ -760,10 +762,201 @@ def build_fig4() -> None:
         _save_and_export(fig, OUT_DIR / "fig4_usaleep_diagnostics", rows, ("A", "B", "C"))
 
 
+# ---------------------------------------------------------------------------
+# Figure 5: Exploratory Mexico INEGI EDR (2015-2019) cause-specific mortality
+# ---------------------------------------------------------------------------
+def build_fig5() -> None:
+    _load_convey_modules()
+    data = json.loads(MEX_JSON.read_text(encoding="utf-8"))
+    by_name = {r["spec"]["name"]: r for r in data["runs"]}
+    P_LBL = "A6-Q + A7-g (primary TabICLv2)"
+    G_LBL = "A6-Q + B0_gbm_origin (g sensitivity)"
+    N_LBL = "NULL permuted-A within state (A6-Q + A7-g)"
+    rows: list[dict] = []
+
+    with arc.arc_style_context():
+        fig = plt.figure(figsize=(12.0, 4.9))
+        gs = fig.add_gridspec(1, 3, width_ratios=[1.22, 1.12, 1.02], wspace=0.46,
+                              left=0.145, right=0.985, top=0.87, bottom=0.17)
+
+        # Panel A: Primary d5_c3 cause-specific & negative-control forest
+        ax_a = fig.add_subplot(gs[0, 0])
+        n_tgt_primary = int(by_name["all_cause_d5_c3"]["n_targets"])
+        _title_panel(ax_a, "A", f"Cause-specific ASMR (d5 c3, {n_tgt_primary:,} munis)")
+        ax_a.axvline(0.0, color=GREY_LINE, ls="--", lw=0.85, zorder=1)
+
+        items_a = [
+            ("ihd_d5_c3", "IHD (I20-I25)", BLUE, "o", True),
+            ("copd_d5_c3", "COPD (J40-J47)", ORANGE, "o", True),
+            ("stroke_d5_c3", "Stroke (I60-I69)", TEAL, "o", False),
+            ("lung_cancer_d5_c3", "Lung cancer (C33-C34)", BLUE_MID, "o", False),
+            ("diabetes_d5_c3", "Diabetes (E10-E14)", SLATE, "o", False),
+            ("breast_negctrl_d5_c3", "Breast (F, neg. ctrl)", SLATE, "s", False),
+            ("prostate_negctrl_d5_c3", "Prostate (M, neg. ctrl)", SLATE, "s", False),
+            ("colorectal_negctrl_d5_c3", "Colorectal (neg. ctrl)", SLATE, "s", False),
+            ("external_negctrl_d5_c3", "External acc. (neg. ctrl)", SLATE, "s", False),
+        ]
+        y_a = np.arange(len(items_a))[::-1]
+        ax_a.axhline(3.5, color=SLATE_LT, lw=0.7, ls="-")
+        ax_a.text(-1.26, 3.36, "Negative controls", fontsize=6.1, color=SLATE, style="italic", va="top")
+
+        for idx, (sp, lbl, col, mk, bold) in enumerate(items_a):
+            r = by_name[sp]
+            rec = r["results"][P_LBL]
+            o = rec["one_step"]
+            tm = rec["cv_tmle"]["cv_tmle_per_mmhg"]
+            n_est = r["results"][N_LBL]["one_step"]["per_mmhg"]
+            est = o["per_mmhg"]
+            ci_sp = o["ci95_sp100_per_mmhg"]
+            ci_st = o["ci95_state_cr1_t_per_mmhg"]
+            y = y_a[idx]
+
+            ax_a.plot(ci_st, [y, y], color=arc.tint(col, 0.55), lw=1.4, zorder=2)
+            ax_a.plot(ci_sp, [y, y], color=col, lw=3.0, zorder=3)
+            ax_a.scatter([est], [y], color=col, marker=mk, s=34, zorder=4)
+            ax_a.scatter([tm], [y + 0.16], color=col, marker="D", s=16, facecolors="white", linewidths=0.9, zorder=5)
+            ax_a.scatter([n_est], [y - 0.18], color=AMBER, marker="x", s=20, linewidths=1.0, zorder=5)
+            ax_a.text(max(ci_st[1], ci_sp[1], tm) + 0.04, y, f"{est:+.3f}",
+                      fontsize=6.3, color=col, va="center", fontweight="bold" if bold else "normal")
+
+            rows.append(_row("A", f"{lbl} [A6+A7]", "summary", sp, "effect_size", est, "ASMR/mmHg", f"G_eff={o['inference']['g_eff']:.12g}"))
+            rows.append(_row("A", f"{lbl} [A6+A7]", "summary", sp, "n", r["n_targets"], "municipalities", "target municipalities"))
+            rows.append(_row("A", f"{lbl} [Conley 100km CI]", "interval", sp, "ci_low", ci_sp[0], "ASMR/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("A", f"{lbl} [Conley 100km CI]", "interval", sp, "ci_high", ci_sp[1], "ASMR/mmHg", "100 km Conley 95% CI"))
+            rows.append(_row("A", f"{lbl} [state CR1+t CI]", "interval", sp, "ci_low", ci_st[0], "ASMR/mmHg", "24-state CR1+t 95% CI"))
+            rows.append(_row("A", f"{lbl} [state CR1+t CI]", "interval", sp, "ci_high", ci_st[1], "ASMR/mmHg", "24-state CR1+t 95% CI"))
+            rows.append(_row("A", f"{lbl} [CV-TMLE]", "summary", sp, "effect_size", tm, "ASMR/mmHg", "pooled scalar CV-TMLE"))
+            rows.append(_row("A", f"{lbl} [CV-TMLE]", "summary", sp, "n", r["n_targets"], "municipalities", "target municipalities"))
+            rows.append(_row("A", f"{lbl} [NULL]", "summary", sp, "effect_size", n_est, "ASMR/mmHg", "within-state permuted-A"))
+            rows.append(_row("A", f"{lbl} [NULL]", "summary", sp, "n", r["n_targets"], "municipalities", "target municipalities"))
+
+        ac_r = by_name["all_cause_d5_c3"]
+        ac = ac_r["results"][P_LBL]["one_step"]
+        ac_n = ac_r["results"][N_LBL]["one_step"]["per_mmhg"]
+        rows.append(_row("A", "All-cause [A6+A7]", "summary", "all_cause_d5_c3", "effect_size", ac["per_mmhg"], "ASMR/mmHg",
+                         f"Conley_SE={ac['se_sp100_per_mmhg']:.12g}, NULL={ac_n:.12g}"))
+        rows.append(_row("A", "All-cause [A6+A7]", "summary", "all_cause_d5_c3", "n", ac_r["n_targets"], "municipalities", "target municipalities"))
+        rows.append(_row("A", "All-cause [state CR1+t CI]", "interval", "all_cause_d5_c3", "ci_low", ac["ci95_state_cr1_t_per_mmhg"][0], "ASMR/mmHg", "24-state CR1+t"))
+        rows.append(_row("A", "All-cause [state CR1+t CI]", "interval", "all_cause_d5_c3", "ci_high", ac["ci95_state_cr1_t_per_mmhg"][1], "ASMR/mmHg", "24-state CR1+t"))
+
+        ax_a.set_yticks(y_a)
+        ax_a.set_yticklabels([x[1] for x in items_a], fontsize=6.7)
+        ax_a.set_xlim(-1.32, 1.18)
+        ax_a.set_xlabel("WHO-ASMR change (deaths / 100k / mmHg)\nThick = 100 km Conley; thin = 24-state CR1+t")
+        ax_a.text(
+            0.02, 0.02,
+            f"All-cause (off-scale, null):\n{ac['per_mmhg']:+.3f} (Conley SE {ac['se_sp100_per_mmhg']:.2f})\nstCR1 [{ac['ci95_state_cr1_t_per_mmhg'][0]:+.2f}, {ac['ci95_state_cr1_t_per_mmhg'][1]:+.2f}]\nNULL {ac_n:+.3f}",
+            transform=ax_a.transAxes, fontsize=5.8, color=INK, ha="left", va="bottom",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor=arc.ARC_PASTELS["neutral_grey"], edgecolor=SLATE_LT, lw=0.6),
+        )
+        ax_a.scatter([], [], color=INK, marker="o", s=26, label="A6+A7 1-step")
+        ax_a.scatter([], [], color=INK, marker="D", s=18, facecolors="white", linewidths=0.9, label="CV-TMLE")
+        ax_a.scatter([], [], color=AMBER, marker="x", s=22, linewidths=1.0, label="NULL perm-A")
+        ax_a.legend(loc="lower right", bbox_to_anchor=(0.99, 0.12), fontsize=5.8, frameon=True,
+                    facecolor="white", framealpha=1.0, handletextpad=0.3, borderpad=0.3)
+
+        # Panel B: Cardiopulmonary & lung sensitivities
+        ax_b = fig.add_subplot(gs[0, 1])
+        _title_panel(ax_b, "B", "Cardiopulmonary & lung sensitivities")
+        ax_b.axvline(0.0, color=GREY_LINE, ls="--", lw=0.85, zorder=1)
+
+        items_b = [
+            ("IHD: primary d5 c3", "ihd_d5_c3", P_LBL, BLUE, "o"),
+            ("IHD: A6+GBM (d5 c3)", "ihd_d5_c3", G_LBL, BLUE_MID, "s"),
+            ("IHD: tight d2 c2", "ihd_d2_c2", P_LBL, TEAL, "D"),
+            ("IHD: 2018-2019 adj.", "ihd_1819_d5_c3", P_LBL, GREEN, "^"),
+            ("COPD: primary d5 c3", "copd_d5_c3", P_LBL, ORANGE, "o"),
+            ("COPD: A6+GBM (d5 c3)", "copd_d5_c3", G_LBL, AMBER, "s"),
+            ("COPD: tight d2 c2", "copd_d2_c2", P_LBL, ORANGE, "D"),
+            ("COPD: 2018-2019 adj.", "copd_1819_d5_c3", P_LBL, AMBER, "^"),
+            ("Lung: tight d2 c2 *", "lung_cancer_d2_c2", P_LBL, BLUE, "D"),
+            ("Lung: A6+GBM (d2 c2)", "lung_cancer_d2_c2", G_LBL, BLUE_MID, "s"),
+            ("Lung: primary d5 c3", "lung_cancer_d5_c3", P_LBL, SLATE, "o"),
+        ]
+        y_b = np.arange(len(items_b))[::-1]
+        ax_b.axhline(6.5, color=SLATE_LT, lw=0.65)
+        ax_b.axhline(2.5, color=SLATE_LT, lw=0.65)
+
+        xlo, xhi = -1.35, 0.72
+        for idx, (lbl, sp, mod, col, mk) in enumerate(items_b):
+            rec = by_name[sp]["results"][mod]
+            o = rec["one_step"]
+            est = o["per_mmhg"]
+            ci_sp = o["ci95_sp100_per_mmhg"]
+            ci_st = o["ci95_state_cr1_t_per_mmhg"]
+            y = y_b[idx]
+            ax_b.plot([max(ci_st[0], xlo), min(ci_st[1], xhi)], [y, y], color=arc.tint(col, 0.55), lw=1.35, zorder=2)
+            if ci_st[0] < xlo:
+                ax_b.scatter([xlo + 0.02], [y], color=arc.tint(col, 0.45), marker="<", s=16, zorder=3)
+            if ci_st[1] > xhi:
+                ax_b.scatter([xhi - 0.02], [y], color=arc.tint(col, 0.45), marker=">", s=16, zorder=3)
+            ax_b.plot([max(ci_sp[0], xlo), min(ci_sp[1], xhi)], [y, y], color=col, lw=2.9, zorder=3)
+            ax_b.scatter([est], [y], color=col, marker=mk, s=30, zorder=4)
+            ax_b.text(0.80, y, f"{est:+.3f}", fontsize=6.2, color=col, va="center", ha="left",
+                      fontweight="bold" if ("primary" in lbl or "*" in lbl) else "normal")
+            rows.append(_row("B", lbl, "summary", sp, "effect_size", est, "ASMR/mmHg", mod))
+            rows.append(_row("B", lbl, "summary", sp, "n", by_name[sp]["n_targets"], "municipalities", "target municipalities"))
+            rows.append(_row("B", f"{lbl} [Conley CI]", "interval", sp, "ci_low", ci_sp[0], "ASMR/mmHg", "100 km Conley"))
+            rows.append(_row("B", f"{lbl} [Conley CI]", "interval", sp, "ci_high", ci_sp[1], "ASMR/mmHg", "100 km Conley"))
+            rows.append(_row("B", f"{lbl} [stCR1 CI]", "interval", sp, "ci_low", ci_st[0], "ASMR/mmHg", "24-state CR1+t"))
+            rows.append(_row("B", f"{lbl} [stCR1 CI]", "interval", sp, "ci_high", ci_st[1], "ASMR/mmHg", "24-state CR1+t"))
+
+        lung_ci = by_name["lung_cancer_d2_c2"]["results"][P_LBL]["one_step"]["ci95_state_cr1_t_per_mmhg"]
+        ax_b.set_yticks(y_b)
+        ax_b.set_yticklabels([x[0] for x in items_b], fontsize=6.5)
+        ax_b.set_xlim(-1.38, 1.24)
+        ax_b.set_xlabel(f"WHO-ASMR change (deaths / 100k / mmHg)\n* Lung d2 c2 stCR1 [{lung_ci[0]:+.3f}, {lung_ci[1]:+.3f}] excludes 0")
+
+        # Panel C: Leave-one-state-out (24 states) ranges + RV_q1
+        ax_c = fig.add_subplot(gs[0, 2])
+        n_states_m = int(by_name["ihd_d5_c3"]["results"][P_LBL]["loo_state"]["n_groups"])
+        _title_panel(ax_c, "C", f"Leave-one-state-out ({n_states_m} states)")
+        ax_c.axvline(0.0, color=GREY_LINE, ls="--", lw=0.85, zorder=1)
+
+        items_c = [
+            ("IHD (d5 c3)", "ihd_d5_c3", BLUE),
+            ("IHD (d2 c2)", "ihd_d2_c2", BLUE_MID),
+            ("COPD (d5 c3)", "copd_d5_c3", ORANGE),
+            ("COPD (18-19)", "copd_1819_d5_c3", AMBER),
+            ("Lung (d2 c2)", "lung_cancer_d2_c2", TEAL),
+            ("Breast (ctrl)", "breast_negctrl_d5_c3", SLATE),
+            ("Prostate (ctrl)", "prostate_negctrl_d5_c3", SLATE),
+            ("Colorectal (ctrl)", "colorectal_negctrl_d5_c3", SLATE),
+            ("External (ctrl)", "external_negctrl_d5_c3", SLATE),
+        ]
+        y_c = np.arange(len(items_c))[::-1]
+        ax_c.axhline(3.5, color=SLATE_LT, lw=0.65)
+        for idx, (lbl, sp, col) in enumerate(items_c):
+            rec = by_name[sp]["results"][P_LBL]
+            est = rec["one_step"]["per_mmhg"]
+            loo = rec["loo_state"]
+            lo, hi = loo["min_loo_per_mmhg"], loo["max_loo_per_mmhg"]
+            rv1 = rec["confounding_bounds"]["rv_q1"]
+            flips = loo["sign_flips_on_any_drop"]
+            y = y_c[idx]
+            ax_c.plot([lo, hi], [y, y], color=col, lw=3.2, solid_capstyle="round", zorder=2)
+            ax_c.scatter([est], [y], color="white", edgecolor=col, s=28, linewidths=1.3, zorder=3)
+            badge = f"RV={rv1:.2f}" + (" (0 flips)" if (not flips and idx < 5) else "")
+            ax_c.text(0.32, y, badge, fontsize=6.0, color=col if idx < 5 else SLATE, va="center",
+                      fontweight="bold" if idx in (0, 2, 4) else "normal")
+            rows.append(_row("C", lbl, "summary", sp, "effect_size", est, "ASMR/mmHg", f"RV_q1={rv1:.12g}, flips={flips}"))
+            rows.append(_row("C", lbl, "summary", sp, "n", int(loo["n_groups"]), "states", "supported Mexican states"))
+            rows.append(_row("C", f"{lbl} [LOO range]", "interval", sp, "ci_low", lo, "ASMR/mmHg", "min leave-one-state-out"))
+            rows.append(_row("C", f"{lbl} [LOO range]", "interval", sp, "ci_high", hi, "ASMR/mmHg", "max leave-one-state-out"))
+
+        ax_c.set_yticks(y_c)
+        ax_c.set_yticklabels([x[0] for x in items_c], fontsize=6.6)
+        ax_c.set_xlim(-0.70, 0.88)
+        ax_c.set_xlabel(f"{n_states_m}-state LOO envelope (ASMR / mmHg)\nCircle = full; bar = min-max LOO")
+
+        _save_and_export(fig, OUT_DIR / "fig5_mexico_edr_mortality", rows, ("A", "B", "C"))
+
+
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Build OxyFormer v2 Milestone B publication figures (PDF, EPS, TSV, PNG).")
+    ap = argparse.ArgumentParser(description="Build OxyFormer v2 publication figures (Figures 1-5: PDF, EPS, TSV, PNG).")
     ap.add_argument("--suite-b-dir", type=Path, default=SUITE_B_DIR)
     ap.add_argument("--milestone-a-dir", type=Path, default=MA_DIR)
+    ap.add_argument("--mexico-edr-json", type=Path, default=MEX_JSON)
     ap.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[1] / "docs/manuscript/figures")
     ap.add_argument("--convey-scripts", type=Path, default=None,
                     help="Path to convey-figure/scripts directory (also honors CONVEY_FIGURE_SCRIPTS and PYTHONPATH).")
@@ -771,9 +964,11 @@ if __name__ == "__main__":
     _load_convey_modules(args.convey_scripts)
     SUITE_B_DIR = args.suite_b_dir
     MA_DIR = args.milestone_a_dir
+    MEX_JSON = args.mexico_edr_json
     OUT_DIR = args.out_dir
     build_fig1()
     build_fig2()
     build_fig3()
     build_fig4()
-    print("ALL 4 MILESTONE B FIGURES BUILT AND VALIDATED.")
+    build_fig5()
+    print("ALL 5 PUBLICATION FIGURES BUILT AND VALIDATED.")
