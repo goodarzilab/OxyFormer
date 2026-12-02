@@ -1,5 +1,6 @@
 """Offline tests of the exploratory Mexico EDR module: CPU only, synthetic data, no tabicl."""
 import json
+import math
 
 import numpy as np
 import pandas as pd
@@ -23,6 +24,11 @@ def test_parse_inegi_dms_signs_and_strict_ranges():
     assert mx.parse_inegi_dms('102°19\'45.852" W') == pytest.approx(-102.329403333)
     assert mx.parse_inegi_dms('0°30\'00" S') == pytest.approx(-0.5)
     assert np.isnan(mx.parse_inegi_dms(None)) and np.isnan(mx.parse_inegi_dms(np.nan))
+    # Review regression (terra): pd.NA / NaT are missing, not str()-ed into a malformed-coordinate error.
+    assert math.isnan(mx.parse_inegi_dms(pd.NA)) and math.isnan(mx.parse_inegi_dms(pd.NaT))
+    assert math.isnan(mx.parse_inegi_dms(np.float32('nan')))
+    assert [math.isnan(mx.parse_inegi_dms(v)) for v in pd.Series(['19°25\'57.5" N', None], dtype='string')] == [
+        False, True]
     assert np.isnan(mx.parse_inegi_dms('  '))
     for bad in ('91°00\'00" N', '180°00\'01" W', '19°60\'00" N', '19°25\'60" N', '19.43', '19°25\'57.5"',
                 'abc', '19°25\'57.5" Q'):
@@ -81,28 +87,44 @@ def test_compute_direct_who_asmr_exact_and_min_weight_coverage():
     assert mx.compute_direct_who_asmr(counts, pop, years=5) == pytest.approx(1e5 * W[13] * 10 / 5000)
     # Constant age-specific rate -> ASMR equals that rate whatever the weights.
     assert mx.compute_direct_who_asmr(pop * 0.002 * 5, pop, years=5) == pytest.approx(200.0)
-    # Zero-population 85+ bin: its weight (0.6%) drops out and the rest is renormalized.
+    # Zero-population 85+ bin without deaths: its weight (0.6%) drops out and the rest is renormalized.
     pop85 = pop.copy()
     pop85[17] = 0.0
     c = np.full(18, 5.0)
-    c[17] = 99.0                                     # deaths in an empty bin cannot form a rate
+    c[17] = 0.0
     expect = 1e5 * (W[:17] * 5.0 / 5000).sum() / W[:17].sum()
     assert mx.compute_direct_who_asmr(c, pop85, years=5) == pytest.approx(expect)
+    assert mx.compute_direct_who_asmr(c, np.where(pop85 > 0, pop85, np.nan), years=5) == pytest.approx(expect)
     # Below the coverage threshold -> NaN; exact threshold behaviour on a 2-D batch.
     sparse = pop.copy()
     sparse[:3] = 0.0                                 # drop ~26% of the standard weight
-    out = mx.compute_direct_who_asmr(np.stack([c, c, c]), np.stack([pop, pop85, sparse]), years=5)
+    cs = c.copy()
+    cs[:3] = 0.0                                     # no deaths there, so only coverage decides
+    out = mx.compute_direct_who_asmr(np.stack([c, c, cs]), np.stack([pop, pop85, sparse]), years=5)
     assert out.shape == (3,) and np.isfinite(out[:2]).all() and np.isnan(out[2])
     cov = W[3:].sum()
-    assert np.isfinite(mx.compute_direct_who_asmr(c, sparse, years=5, min_weight_coverage=cov))
-    assert np.isnan(mx.compute_direct_who_asmr(c, sparse, years=5, min_weight_coverage=cov + 1e-6))
+    assert np.isfinite(mx.compute_direct_who_asmr(cs, sparse, years=5, min_weight_coverage=cov))
+    assert np.isnan(mx.compute_direct_who_asmr(cs, sparse, years=5, min_weight_coverage=cov + 1e-6))
     assert np.isnan(mx.compute_direct_who_asmr(np.zeros(18), np.zeros(18), years=5))
+    assert np.isnan(mx.compute_direct_who_asmr(c, pop * np.nan, years=5))     # all missing: zero coverage
     for bad in (dict(counts=-c, populations=pop), dict(counts=c[:17], populations=pop[:17]),
-                dict(counts=c, populations=pop * np.nan)):
+                dict(counts=c, populations=-pop), dict(counts=c, populations=pop * np.inf),
+                dict(counts=c * np.nan, populations=pop)):
         with pytest.raises(ValueError):
             mx.compute_direct_who_asmr(bad['counts'], bad['populations'], years=5)
     with pytest.raises(ValueError):
         mx.compute_direct_who_asmr(c, pop, years=0)
+
+
+def test_compute_direct_who_asmr_never_discards_deaths_in_unpopulated_bins():
+    """Review regression (terra): deaths in a zero/missing-denominator bin give NaN, never a dropped bin."""
+    populations, counts = [1000.0] * 17 + [0.0], [0.0] * 17 + [10.0]
+    assert np.isnan(mx.compute_direct_who_asmr(counts, populations, years=5))
+    assert np.isnan(mx.compute_direct_who_asmr(counts, [1000.0] * 17 + [np.nan], years=5))
+    # Coverage alone (99.4%) would pass; the orphaned deaths still force NaN, and only in that row.
+    ok = [5.0] * 17 + [0.0]
+    out = mx.compute_direct_who_asmr([counts, ok, [5.0] * 18], [populations, populations, [1000.0] * 18], years=5)
+    assert np.isnan(out[0]) and np.isfinite(out[1:]).all()
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +140,16 @@ def test_forbidden_covariates_and_spec_registry():
         mx.validate_mexico_spec('mean_schooling', ['mean_schooling'])
     with pytest.raises(ValueError, match='duplicate'):
         mx.validate_mexico_spec('asmr_ihd', ['log_pop', 'log_pop'])
+    # Review regression (terra): every check is case- and whitespace-insensitive.
+    with pytest.raises(ValueError, match='forbidden'):
+        mx.validate_mexico_spec('asmr_ihd', ['pcon_disc'])
+    for col in ('Pcon_Limi', ' PCLIM_pmen ', 'ASMR_ALL_CAUSE', 'Deaths_IHD', 'pcdisc_mot', 'AGE_COV', 'psind_lim'):
+        with pytest.raises(ValueError, match='forbidden'):
+            mx.validate_mexico_spec('asmr_ihd', ['mean_schooling', col])
+    with pytest.raises(ValueError, match='listed as a covariate'):
+        mx.validate_mexico_spec('Mean_Schooling', ['mean_schooling '])
+    with pytest.raises(ValueError, match='duplicate'):
+        mx.validate_mexico_spec('asmr_ihd', ['log_pop', 'LOG_POP'])
     assert len(mx.PRIMARY_COVS) == 24 == len(set(mx.PRIMARY_COVS))
     mx.validate_mexico_spec('asmr_all_cause', mx.PRIMARY_COVS)
     assert len(mx.MEXICO_SPECS) == 27 == len({s.name for s in mx.MEXICO_SPECS})

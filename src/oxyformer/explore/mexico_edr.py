@@ -60,16 +60,18 @@ def compute_direct_who_asmr(counts: Any, populations: Any, *, years: float,
                             min_weight_coverage: float = 0.90) -> np.ndarray | float:
     """Direct WHO-standardized rate per 100,000 person-years over the last (18-bin) axis.
 
-    ``rate_k = counts_k / (populations_k * years)``. Bins with zero population carry no
-    rate; the WHO weights of the populated bins are renormalized, and the result is
-    ``NaN`` when those weights sum to less than ``min_weight_coverage``.
+    ``rate_k = counts_k / (populations_k * years)``. A bin with zero or missing (``NaN``)
+    population and no deaths carries no rate: the WHO weights of the populated bins are
+    renormalized, and the result is ``NaN`` when those weights sum to less than
+    ``min_weight_coverage``. A row with deaths in an unpopulated bin is ``NaN``: deaths are
+    never silently discarded.
     """
     d = np.asarray(counts, dtype=np.float64)
     p = np.asarray(populations, dtype=np.float64)
     if d.shape != p.shape or d.shape[-1:] != (len(AGE_BINS),):
         raise ValueError(f'counts and populations must share a shape ending in {len(AGE_BINS)} age bins')
-    if not (np.isfinite(d).all() and np.isfinite(p).all() and (d >= 0).all() and (p >= 0).all()):
-        raise ValueError('counts and populations must be finite and nonnegative')
+    if not (np.isfinite(d).all() and (d >= 0).all() and not np.isinf(p).any() and not (p < 0).any()):
+        raise ValueError('counts must be finite and nonnegative; populations nonnegative or missing')
     if not (math.isfinite(years) and years > 0 and 0 < min_weight_coverage <= 1):
         raise ValueError('years must be positive and min_weight_coverage in (0, 1]')
     populated = p > 0
@@ -77,7 +79,8 @@ def compute_direct_who_asmr(counts: Any, populations: Any, *, years: float,
     rate = np.divide(d, p * years, out=np.zeros_like(d), where=populated)
     with np.errstate(invalid='ignore', divide='ignore'):
         asmr = 1e5 * (WHO_2000_2025_WEIGHTS * rate).sum(axis=-1) / coverage
-    out = np.where(coverage >= min_weight_coverage - 1e-12, asmr, np.nan)
+    orphaned = ((d > 0) & ~populated).any(axis=-1)       # deaths without a denominator
+    out = np.where((coverage >= min_weight_coverage - 1e-12) & ~orphaned, asmr, np.nan)
     return float(out) if out.ndim == 0 else out
 
 
@@ -94,7 +97,7 @@ def parse_inegi_dms(value: Any) -> float:
     Missing values give ``NaN``; malformed strings, minutes or seconds >= 60, ``|lat| > 90``
     or ``|lon| > 180`` raise ``ValueError``. ``S`` and ``W`` are negative.
     """
-    if value is None or (isinstance(value, float) and math.isnan(value)) or str(value).strip() == '':
+    if value is None or (pd.api.types.is_scalar(value) and pd.isna(value)) or str(value).strip() == '':
         return math.nan
     m = _DMS.match(str(value))
     if m is None:
@@ -188,20 +191,25 @@ _RATIOS = {
     'piped_water_share': ('VPH_AGUADV', 'TVIVPARHAB'), 'drainage_share': ('VPH_DRENAJ', 'TVIVPARHAB'),
     'internet_share': ('VPH_INTER', 'TVIVPARHAB'), 'auto_share': ('VPH_AUTOM', 'TVIVPARHAB'),
 }
-FORBIDDEN_COVARIATES = frozenset({'PCON_DISC', 'PCON_LIMI', 'PCLIM_PMEN', 'PSIND_LIM', 'age_cov'})
-FORBIDDEN_PREFIXES = ('asmr', 'deaths_', 'PCON_', 'PCDISC_', 'PCLIM_')
+FORBIDDEN_COVARIATES = frozenset({'pcon_disc', 'pcon_limi', 'pclim_pmen', 'psind_lim', 'age_cov'})   # lower case
+FORBIDDEN_PREFIXES = ('asmr', 'deaths_', 'pcon_', 'pcdisc_', 'pclim_')
 URBAN_LOCALITY_POP = 2500
 
 
 def validate_mexico_spec(outcome_col: str, cov_cols: Iterable[str]) -> None:
-    """Refuse a spec whose covariates hold the outcome, a duplicate, or a disability/health/mortality column."""
+    """Refuse a spec whose covariates hold the outcome, a duplicate, or a disability/health/mortality column.
+
+    Names are compared after ``strip().lower()``, so ``'pcon_disc'``, ``' ASMR_IHD'`` and
+    ``'Log_Pop'`` vs ``'log_pop'`` are caught.
+    """
     covs = list(cov_cols)
-    if outcome_col in covs:
+    norm = [str(c).strip().lower() for c in covs]
+    if str(outcome_col).strip().lower() in norm:
         raise ValueError(f'outcome {outcome_col!r} is listed as a covariate')
-    hits = sorted(c for c in covs if c in FORBIDDEN_COVARIATES or c.startswith(FORBIDDEN_PREFIXES))
+    hits = sorted(c for c, n in zip(covs, norm) if n in FORBIDDEN_COVARIATES or n.startswith(FORBIDDEN_PREFIXES))
     if hits:
         raise ValueError(f'disability/health/mortality columns {hits} are forbidden covariates')
-    if len(set(covs)) != len(covs):
+    if len(set(norm)) != len(norm):
         raise ValueError('duplicate covariates')
 
 
