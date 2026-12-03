@@ -521,6 +521,41 @@ def _normalize_hhid(series: pd.Series, what: str) -> pd.Series:
     return out
 
 
+def _code_text(series: pd.Series) -> pd.Series:
+    """Integral survey codes as canonical decimal strings for row comparison only.
+
+    ``'010101'``, ``' 10101 '``, ``10101`` and ``'10101.0'`` all become ``'10101'``; missing and
+    blank values become ``NaN``; any other text is kept stripped, so :func:`integer_codes` still
+    rejects it (on the eligible rows) exactly as before.
+    """
+    text = series.astype('string').str.strip()
+    missing = (text.isna() | (text == '')).to_numpy(dtype=bool)
+    numbers = pd.to_numeric(text.fillna('nan').astype(object).where(~missing, 'nan'),
+                            errors='coerce').to_numpy(dtype=np.float64)
+    with np.errstate(invalid='ignore'):
+        integral = ~missing & np.isfinite(numbers) & (numbers == np.round(numbers))
+    out = text.astype(object).to_numpy(copy=True)
+    out[missing] = np.nan
+    out[integral] = [str(v) for v in numbers[integral].astype(np.int64).tolist()]
+    return pd.Series(out, index=series.index, dtype=object)
+
+
+def _comparable(frame: pd.DataFrame, keys: Sequence[str], codes: Sequence[str] = ()) -> pd.DataFrame:
+    """Module columns in the canonical form every later read uses, so spellings never look like conflicts.
+
+    ``keys`` (already normalised) are kept; ``codes`` become :func:`_code_text`; every other column
+    is read as a number (:func:`_numeric`, which is how the loader reads it afterwards). Applied
+    before :func:`_require_unique_rows`, so ``'010101'`` vs ``'10101.0'`` (UBIGEO) or ``'100'`` vs
+    ``'100.0'`` (HV040) in two copies of one household deduplicate instead of raising.
+    """
+    out = frame.copy()
+    for column in out.columns:
+        if column in keys:
+            continue
+        out[column] = _code_text(out[column]) if column in codes else _numeric(out[column])
+    return out
+
+
 def _require_unique_rows(frame: pd.DataFrame, key: Sequence[str], what: str) -> pd.DataFrame:
     """Drop exact duplicate rows, then require one row per ``key`` (rows with a missing key part are exempt)."""
     frame = frame.drop_duplicates()
@@ -598,12 +633,17 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         for name, frame in (('RECH0', r0), ('RECH23', r23), ('RECH6', r6)):
             frame['HHID'] = _normalize_hhid(frame['HHID'], f'peru_endes {year} {name}')
         r6['_hc0'] = integer_codes(r6['HC0'], f'peru_endes {year} HC0')
-        house0 = _require_unique_rows(r0[keep0], ['HHID'], f'peru_endes {year} RECH0 households')
-        house23 = _require_unique_rows(r23[keep23], ['HHID'], f'peru_endes {year} RECH23 households')
-        # Rows are compared on normalised keys only (HHID is already normalised; raw HC0 '1' vs '01' is dropped),
-        # so an exact repeat spelled differently is deduplicated and only conflicting values raise.
+        # Rows are compared in canonical form only (HHID is already normalised; raw HC0 '1' vs '01' is dropped;
+        # codes such as UBIGEO '010101' vs '10101.0' and numbers such as '100' vs '100.0' are canonicalised
+        # first), so an exact repeat spelled differently is deduplicated and only conflicting values raise.
+        codes0 = [spec.cluster_field, spec.stratum_field] + ([spec.municipality_field] if has_ubigeo else [])
+        house0 = _require_unique_rows(_comparable(r0[keep0], ['HHID'], codes0), ['HHID'],
+                                      f'peru_endes {year} RECH0 households')
+        house23 = _require_unique_rows(_comparable(r23[keep23], ['HHID']), ['HHID'],
+                                       f'peru_endes {year} RECH23 households')
         dedup_cols6 = [c for c in keep6 if c != 'HC0'] + ['_hc0']
-        children = _require_unique_rows(r6[dedup_cols6], ['HHID', '_hc0'], f'peru_endes {year} RECH6 children')
+        children = _require_unique_rows(_comparable(r6[dedup_cols6], ['HHID', '_hc0']), ['HHID', '_hc0'],
+                                        f'peru_endes {year} RECH6 children')
         merged = children.merge(house0, on='HHID', how='inner').merge(house23, on='HHID', how='left')
         status, raw_hb = _numeric(merged[spec.status_field]), _numeric(merged[spec.outcome_field])
         age, altitude = _numeric(merged[spec.age_field]), _numeric(merged[spec.exposure_field])
@@ -1671,17 +1711,22 @@ def fit_weighted_platt_calibrated_origin(
     """Target-weighted density ratio ``r_w = dP_w(A_d, X) / dP_w(A, X)`` at eval rows by origin classification.
 
     ``weights`` are the training targets' target-law weights (any positive scale, up to the
-    float64 maximum: they are divided by their maximum before any mean is taken). Uniform
-    weights reuse ``within_state.fit_platt_calibrated_origin`` unchanged. Otherwise each
-    original row's factual (label 0) and shifted (label 1) pair carries its weight:
+    float64 maximum). Only exactly uniform weights (``w_i == w_0`` for every positive row; never a
+    tolerance) reuse ``within_state.fit_platt_calibrated_origin`` unchanged. Otherwise each
+    original row's factual (label 0) and shifted (label 1) pair carries its weight. Only weight
+    *ratios among the rows being fitted* matter, so every fit (each inner fold, the final refit
+    and Platt) divides its own rows' weights by their maximum, exactly and rounded once
+    (:func:`_relative_weights`), then by their mean: a cluster holding a ``1e300`` weight never
+    rounds the other rows to 0 in the folds that exclude it.
 
     Rows are first capped when ``cap`` is set (audit C8): for non-uniform weights the cap
     is a deterministic, hash-ordered systematic probability-proportional-to-size draw with
     inclusion probabilities ``pi_i = min(1, c w_i)`` summing to ``cap``
     (:func:`weighted_deterministic_subsample_idx`), so the capped originals are a sample of
     the target law ``P_w`` itself (e.g. ``equal_cluster`` or survey ``HV005`` weights) and
-    each keeps the residual design weight ``w_i / pi_i`` (constant unless a weight
-    saturated ``pi_i = 1``; constant residual weights train the uniform path). When the
+    each keeps the residual design weight ``w_i / pi_i``, an exact rational on the exact ``pi``
+    (constant unless a weight saturated ``pi_i = 1``; exactly constant residual weights train the
+    uniform path on the drawn rows). When the
     training partition has at least ``inner_splits`` clusters, the design guarantees that many
     in the draw (cluster-ordered frame, cluster-level PPS or a two-stratum floor; see
     :func:`weighted_deterministic_subsample_idx`), with every inclusion probability exact and
@@ -1712,34 +1757,35 @@ def fit_weighted_platt_calibrated_origin(
     pos = w > 0
     F0, F1, clusters, raw = F0[pos], F1[pos], clusters[pos], w[pos]
     ids_pos = np.asarray(ids)[pos] if ids is not None else None
-    unit = raw / float(raw.max())                  # in (0, 1]: scaling by the max first never overflows
-    w = unit / unit.mean()
-    if np.allclose(w, 1.0, rtol=0.0, atol=1e-12):
+    if bool(np.all(raw == raw[0])):                 # exactly uniform, never a tolerance: the unweighted fitter
         *ratios, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed,
                                                     ids=ids_pos, cap=cap, salt=salt, inner_splits=inner_splits,
                                                     score=score, eval_mode=eval_mode, F_eval_shifted=F_eval_shifted)
         return (*ratios, dict(diag, weighting='uniform'))
     keep = np.arange(len(F0))
+    residual: np.ndarray | list[Fraction] = raw     # target-law weights of the fitted rows, any positive scale
     sampling = None
     if cap is not None and len(F0) > cap:           # outcome-blind PPS cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
         # The exact design reads the caller's raw weights, never a float64 rescaling of them.
-        keep, pi, design = weighted_deterministic_subsample_idx(ids_pos, raw, cap=cap, salt=f'{salt}-{seed}',
-                                                                groups=clusters, min_groups=inner_splits,
-                                                                with_design=True)
-        w = np.where(pi > 0, unit / np.where(pi > 0, pi, 1.0), 0.0)     # residual design weights, up to scale
+        keep, _, design = weighted_deterministic_subsample_idx(ids_pos, raw, cap=cap, salt=f'{salt}-{seed}',
+                                                               groups=clusters, min_groups=inner_splits,
+                                                               with_design=True)
+        P, D = design['pi_numerators'], design['pi_denominator']
+        # Exact Horvitz-Thompson residual weights w_i / pi_i of the drawn rows: a float64 quotient could
+        # overflow (w near the float64 maximum, pi < 1) and a pre-scaled one loses extreme weight ratios.
+        residual = [Fraction(float(raw[i])) * D / P[i] for i in keep.tolist()]
         sampling = dict(cap_sampling='weighted_pps_systematic', n_candidates=int(len(F0)),
-                        n_saturated=int((pi[keep] >= 1.0).sum()), cap_design=design['cap_design'],
+                        n_saturated=int(sum(P[i] >= D for i in keep.tolist())), cap_design=design['cap_design'],
                         n_clusters_kept=int(len(np.unique(clusters[keep]))))
-        drawn = w[keep] / float(w[keep].max())
-        if np.allclose(drawn / drawn.mean(), 1.0, rtol=0.0, atol=1e-9):
+        if all(v == residual[0] for v in residual):  # exactly constant residual weights: uniform on the draw
             *ratios, diag = fit_platt_calibrated_origin(
                 F0[keep], F1[keep], F_eval, clusters[keep], make_classifier, seed=seed, ids=ids_pos[keep],
                 cap=None, salt=salt, inner_splits=inner_splits, score=score, eval_mode=eval_mode,
                 F_eval_shifted=F_eval_shifted)
             return (*ratios, dict(diag, weighting='weighted_pps_cap_uniform', **sampling))
-    kept = w[keep] / float(w[keep].max())
-    F0, F1, clusters, w = F0[keep], F1[keep], clusters[keep], kept / kept.mean()
+    F0, F1, clusters = F0[keep], F1[keep], clusters[keep]
+    w = _relative_weights(residual)                 # every kept row (Platt); each fit renormalises its own rows
     _check(len(np.unique(clusters)) >= inner_splits, 'fewer clusters than inner folds')
     first = make_classifier(seed)                  # also the first inner model (seed + 0)
     weighted = _accepts_sample_weight(first)
@@ -1749,11 +1795,12 @@ def fit_weighted_platt_calibrated_origin(
                 np.concatenate([np.zeros(len(rows), dtype=int), np.ones(len(rows), dtype=int)]))
 
     def fit_on(model: Any, rows: np.ndarray, draw_seed: list[int]) -> None:
+        w_rows = _relative_weights(residual, rows)  # max then mean over these rows only: no fold-level underflow
         if weighted:                                # weighted pairs
             X, y = pairs(rows)
-            model.fit(X, y, sample_weight=np.concatenate([w[rows], w[rows]]))
+            model.fit(X, y, sample_weight=np.concatenate([w_rows, w_rows]))
         else:                                       # P_w by a deterministic weight-proportional resample of rows
-            p = w[rows] / w[rows].sum()
+            p = w_rows / w_rows.sum()
             drawn = np.sort(np.random.default_rng(draw_seed).choice(rows, size=len(rows), replace=True, p=p))
             model.fit(*pairs(drawn))
 
@@ -1785,6 +1832,24 @@ def fit_weighted_platt_calibrated_origin(
                 n_originals=int(len(F0)), n_pairs=int(2 * len(F0)), inner_folds=inner,
                 weighting='sample_weight' if weighted else 'weighted_resample', **(sampling or {}))
     return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
+
+
+def _relative_weights(values: np.ndarray | Sequence[Fraction], rows: np.ndarray | None = None) -> np.ndarray:
+    """``values[rows]`` divided by their maximum (exact quotient, rounded once), then by their mean.
+
+    Float64 values: IEEE division by the maximum already is the correctly rounded exact quotient
+    (never overflows; a row rounds to 0 only below ``2^-1075`` of the maximum *of these rows*).
+    Exact rationals (PPS residual weights ``w_i / pi_i``) are divided exactly and rounded once.
+    The result has mean 1 and lies in ``[0, len(rows)]``.
+    """
+    if isinstance(values, np.ndarray):
+        v = values if rows is None else values[rows]
+        unit = v / float(v.max())
+    else:
+        v = list(values) if rows is None else [values[i] for i in np.asarray(rows).tolist()]
+        top = max(v)
+        unit = np.asarray([float(x / top) for x in v], dtype=np.float64)
+    return unit / float(unit.mean())
 
 
 def _dyadic_integers(w: Any) -> list[int]:
@@ -1958,7 +2023,7 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
       remaining ``cap_2 = cap - cap_1 >= 1`` slots by PPS across its rows.
 
     Returns the sorted kept positions and ``pi`` for every row, plus a design summary when
-    ``with_design``.
+    ``with_design`` (including the exact probabilities ``pi_i = pi_numerators[i] / pi_denominator``).
     """
     _check(type(cap) is int and cap >= 1, 'cap must be a positive integer')
     ids = np.asarray(ids)
@@ -2038,7 +2103,8 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
            'PPS inclusion probability underflows float64 to 0.0 for a positive-weight row')
     if not with_design:
         return keep, pi
-    return keep, pi, dict(cap_design=design, min_groups_enforced=k, n_stratum1_clusters=n_stratum1)
+    return keep, pi, dict(cap_design=design, min_groups_enforced=k, n_stratum1_clusters=n_stratum1,
+                          pi_numerators=P, pi_denominator=D)
 
 
 def fit_weighted_g_cross_fit(

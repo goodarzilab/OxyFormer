@@ -2432,3 +2432,113 @@ def test_run_anchor_rejects_colliding_combination_labels():
     for combos in ([('x', 'A6-Q', 'A7-g'), ('x', 'A6-Q', 'A7-g')], [(an.ANCHOR_NULL_LABEL, 'A6-Q', 'A7-g')]):
         with pytest.raises(ValueError, match='label'):
             an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 3 regressions (terra, astra)
+# ---------------------------------------------------------------------------
+
+def _origin_features(n, seed):
+    rng = np.random.default_rng(seed)
+    F0 = rng.normal(size=(n, 2))
+    return F0, F0 + 0.5, rng.normal(size=(3, 2))
+
+
+def test_weighted_origin_fit_routes_only_exactly_uniform_weights_to_the_unweighted_fitter(monkeypatch):
+    """astra: [1 + 2^-42] * 3 + [1] * 3 passed allclose(atol=1e-12) and skipped the weighted PPS design."""
+    w = np.array([1 + 2 ** -42] * 3 + [1.0] * 3)
+    assert np.allclose(w / w.mean(), 1.0, rtol=0.0, atol=1e-12)                     # the old tolerance check
+    F0, F1, Fe = _origin_features(6, 0)
+    clusters, ids = np.asarray(list('abcdef')), np.asarray([f'r{i}' for i in range(6)])
+    pps_weights, uniform_caps = [], []
+    real_pps, real_uniform = an.weighted_deterministic_subsample_idx, an.fit_platt_calibrated_origin
+
+    def spy_pps(*args, **kwargs):
+        pps_weights.append(np.asarray(args[1]).copy())
+        return real_pps(*args, **kwargs)
+
+    def spy_uniform(*args, **kwargs):
+        uniform_caps.append(kwargs.get('cap'))
+        return real_uniform(*args, **kwargs)
+
+    monkeypatch.setattr(an, 'weighted_deterministic_subsample_idx', spy_pps)
+    monkeypatch.setattr(an, 'fit_platt_calibrated_origin', spy_uniform)
+    _, capped = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, lambda s: NoWeightLogit(), seed=0,
+                                                        ids=ids, cap=4, inner_splits=3)
+    assert len(pps_weights) == 1 and np.array_equal(pps_weights[0], w)              # the weighted PPS design ran
+    assert capped['weighting'] != 'uniform' and capped['cap_sampling'] == 'weighted_pps_systematic'
+    _, uncapped = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, lambda s: NoWeightLogit(), seed=0,
+                                                          inner_splits=3)
+    assert uncapped['weighting'] == 'weighted_resample'
+    assert all(cap is None for cap in uniform_caps)                 # never the unweighted fitter's own uniform cap
+    _, same = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, np.full(6, 7.0),
+                                                      lambda s: NoWeightLogit(), seed=0, inner_splits=3)
+    assert same['weighting'] == 'uniform'                                            # exactly uniform: unchanged
+
+
+@pytest.mark.parametrize('case', ['1e300', '2^600'])
+def test_weighted_origin_fit_normalises_weights_within_each_inner_fold(case):
+    """terra / astra: raw / raw.max() before the inner folds rounded every row but the 1e300 one to 0.0, so the
+    folds holding that cluster out drew from all-zero probabilities (NaN) or fitted all-zero sample weights."""
+    from sklearn.neighbors import KNeighborsClassifier
+    if case == '1e300':
+        w, clusters = np.array([1e300] + [1e-300] * 5), np.asarray(list('abcdef'))
+        factories = (lambda s: NoWeightLogit(), lambda s: LogisticRegression(max_iter=1000))
+    else:
+        w, clusters = np.array([2.0 ** 600] + [2.0 ** -475] * 4), np.asarray(list('ABBCC'))
+        factories = (lambda s: KNeighborsClassifier(n_neighbors=2), lambda s: LogisticRegression(max_iter=1000))
+    assert (w[1:] / w.max() == 0.0).all()                                              # the old global pre-division
+    F0, F1, Fe = _origin_features(len(w), 3)
+    ids = np.asarray([f'r{i}' for i in range(len(w))])
+    for factory, mode in zip(factories, ('weighted_resample', 'sample_weight')):
+        ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, factory, seed=0, ids=ids,
+                                                              cap=3, inner_splits=3)
+        assert diag['weighting'] == mode and diag['n_originals'] == 3 and len(diag['inner_folds']) == 3
+        assert np.isfinite(ratio).all() and (ratio > 0).all()
+    # A fold without the huge row sees its own rows' exact ratios (here equal), never the global underflow.
+    from fractions import Fraction
+    residual = [Fraction(float(w[0])), Fraction(float(w[1])) * 2, Fraction(float(w[1])) * 2]
+    np.testing.assert_array_equal(an._relative_weights(residual, np.array([1, 2])), [1.0, 1.0])
+    overall = an._relative_weights(residual)                                         # Platt: every kept row
+    assert overall[0] == overall.max() and (overall[1:] < 1e-300).all()                  # globally negligible
+
+
+def test_weighted_origin_fit_residual_weights_never_overflow():
+    """terra: w / pi overflows float64 for w near the maximum; the exact residual ratio never does."""
+    big = np.finfo(np.float64).max
+    w = np.array([big, big, big / 2, big / 2, big / 4, big / 4])
+    F0, F1, Fe = _origin_features(6, 5)
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, np.asarray(list('abcdef')), w,
+                                                          lambda s: NoWeightLogit(), seed=0,
+                                                          ids=np.asarray([f'r{i}' for i in range(6)]), cap=4,
+                                                          inner_splits=3)
+    assert np.isfinite(ratio).all() and diag['cap_sampling'] == 'weighted_pps_systematic'
+
+
+def test_peru_canonicalises_codes_and_numbers_before_deduplicating_households():
+    """terra: UBIGEO '010101' and '10101.0' for one household raised a false RECH0 conflict."""
+    def modules_with(repeat_changes):
+        modules = peru_modules()
+        r0 = modules['RECH0']
+        r0['UBIGEO'] = ['010101', '010101', '080101', '080102', '080102']
+        repeat = r0.iloc[[0]].copy().astype(object)
+        for col, value in repeat_changes.items():
+            repeat[col] = value
+        modules['RECH0'] = pd.concat([r0, repeat], ignore_index=True)
+        return modules
+
+    base = an.load_peru_endes_frame({2023: modules_with({})})
+    spelled = modules_with({'UBIGEO': '10101.0', 'HV001': 10.0, 'HV024': '01', 'HV040': '100.0', 'HV005': 1e6})
+    r23, r6 = spelled['RECH23'], spelled['RECH6']
+    spelled['RECH23'] = pd.concat([r23, pd.DataFrame({'HHID': ['2'], 'HV270': ['2.0'], 'HV271': [0.0]})],
+                                  ignore_index=True)
+    child = r6.iloc[[2]].copy().astype(object)
+    child['HC53'], child['HC1'] = '125.0', 30.0
+    spelled['RECH6'] = pd.concat([r6, child], ignore_index=True)
+    frame = an.load_peru_endes_frame({2023: spelled})
+    assert list(frame.ids) == list(base.ids) == ['2023:1:1', '2023:2:1', '2023:3:1', '2023:5:2']
+    assert list(frame.clusters) == list(base.clusters) and frame.clusters[0] == '01:010101:10'
+    np.testing.assert_array_equal(frame.y, base.y)
+    np.testing.assert_array_equal(frame.a, base.a)
+    with pytest.raises(ValueError, match='RECH0 households'):                     # a genuine conflict still raises
+        an.load_peru_endes_frame({2023: modules_with({'UBIGEO': '010102'})})

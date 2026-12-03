@@ -278,3 +278,25 @@ def test_non_numeric_fields_are_numerical_failures_not_type_errors():
                 dict(ok, est=[1.0]), dict(ok, se={'cluster': float('nan')})):
         assert sb._interval(bad, 'cluster') is None
     assert sb._interval(dict(ok, est='0.5', psi_true='0.5'), 'cluster') == (0.5, 0.0, ws.Z95, 0.5)   # numeric text
+
+
+def test_exact_truth_is_one_ratio_of_target_sums():
+    """astra: mean 0.08/3 over mean 2/3, rounded separately, gave 0.04000000000000001, not the scorer's 0.04."""
+    z = np.zeros(3)
+    for m in ([True, False, False], [True, True, False], [True, True, True]):
+        assert sb.exact_mtp_truth('SB4_flag3_heterosked_spatial', z, z, z, np.ones(3), np.ones(3, bool),
+                                  np.asarray(m), 2.) == 0.04
+    m = np.array([True, False, False])
+    old = float(np.mean(np.where(m, 0.08, 0.0))) / float(2.0 * m.mean())
+    assert old == 0.04000000000000001                                               # the separately rounded means
+    y = np.zeros(3)
+    s = ws.score_within_state_estimate('x', y, y, 0.08 * m, np.ones(3), np.arange(3) % 2, np.arange(3).astype(str),
+                                       {}, float(2.0 * m.mean()), moved=m, delta=2)
+    assert s['one_step']['per_mmhg'] == 0.04 and s['one_step']['se_cluster_per_mmhg'] == 0.0   # [0.04, 0.04]
+    truth = sb.exact_mtp_truth('SB4_flag3_heterosked_spatial', z, z, z, np.ones(3), np.ones(3, bool), m, 2.)
+    ev = sb.evaluate_release_gates([sb.suite_b_record(s, truth)] * 1000, scenario='SB4_flag3_heterosked_spatial',
+                                   se_key='cluster')
+    assert ev['verdict'] == 'PASS' and ev['coverage'] == 1.0
+    stale = sb.evaluate_release_gates([sb.suite_b_record(s, old)] * 1000, scenario='SB4_flag3_heterosked_spatial',
+                                      se_key='cluster')
+    assert stale['coverage'] == 0.0 and stale['verdict'] != 'PASS'

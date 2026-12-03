@@ -970,16 +970,36 @@ def riesz_diagnostics(r_a: np.ndarray, r_d: np.ndarray, weights: np.ndarray | No
     ``nu2_plug = E_q[(r_a - 1)^2]``, ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2]`` (the
     orthogonal Riesz norm; ``0`` for the constant ``r == 1``), ``uLSIF = E_q[r_a^2 - 2 r_d]
     = -1 - nu2_orth`` and ``kappa = E_q[r_d] / E_q[r_a^2] - 1``. ``r_d`` is the ratio at the
-    shifted point (``r_a`` for rows that stay).
+    shifted point (``r_a`` for rows that stay). Within the float64 error bound of 0
+    (:func:`_nu2_orth_window`), ``nu2_orth`` is recomputed in exact rational arithmetic on the
+    weights as given (:func:`_exact_nu2_orth`) and rounded once, so its sign is never a rounding
+    artefact (e.g. an exact ``2^-55`` that float64 reports as ``0.0``).
     """
     r_a, r_d = np.asarray(r_a, dtype=np.float64), np.asarray(r_d, dtype=np.float64)
     require(r_a.shape == r_d.shape and r_a.ndim == 1 and len(r_a) > 0, 'ratio diagnostics are misaligned')
     q = _normalised_target_weights(weights, len(r_a))
     nu2_orth = float(q @ (2.0 * (r_d - r_a) - (r_a - 1.0) ** 2))
+    if abs(nu2_orth) <= _nu2_orth_window(r_a, r_d, q):
+        nu2_orth = float(_exact_nu2_orth(r_a, r_d, weights))
     second = float(q @ r_a ** 2)
     kappa = float(q @ r_d) / second - 1.0 if second > 0 else None
     return dict(nu2_plug=float(q @ (r_a - 1.0) ** 2), nu2_orth=nu2_orth, ulsif=float(q @ (r_a ** 2 - 2.0 * r_d)),
                 kappa=kappa, abs_kappa=None if kappa is None else abs(kappa))
+
+
+def _nu2_orth_window(r_a: np.ndarray, r_d: np.ndarray, q: np.ndarray) -> float:
+    """Float64 error bound of ``q @ (2 (r_d - r_a) - (r_a - 1)^2)`` (with normalised ``q``), at least ``1e-12``."""
+    scale = float(q @ (2.0 * np.abs(r_d) + 2.0 * np.abs(r_a) + (np.abs(r_a) + 1.0) ** 2))
+    return max(1e-12, 4.0 * (len(r_a) + 4) * float(np.finfo(np.float64).eps) * scale)
+
+
+def _exact_nu2_orth(r_a: np.ndarray, r_d: np.ndarray, weights: np.ndarray | None) -> Fraction:
+    """``nu2_orth = (2 sum w r_d - sum w r_a^2) / sum w - 1`` in exact rationals on the float64 inputs."""
+    raw = np.ones(len(r_a)) if weights is None else np.asarray(weights, dtype=np.float64)
+    fw = [Fraction(float(v)) for v in raw]
+    num = sum((wi * (2 * Fraction(float(d)) - Fraction(float(a)) ** 2) for wi, a, d in zip(fw, r_a, r_d)),
+              Fraction(0))
+    return num / sum(fw, Fraction(0)) - 1
 
 
 def _tail_balance(a: np.ndarray, a_d: np.ndarray, r_a: np.ndarray, q: np.ndarray, threshold: float,
@@ -1013,7 +1033,9 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
       (the reweighted mean exposure moves by the delivered shift), recomputed in exact rational
       arithmetic when the float64 error is near the threshold;
     * ``nu2_orth_positive``: ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2] = -1 - uLSIF > 0``,
-      i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss.
+      i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss; within the
+      float64 error bound of the threshold it is decided on the exact rational
+      ``(2 sum w r_d - sum w r_a^2) / sum w - 1`` of the raw weights.
 
     ``passed`` requires all five. Reported but never gating: ``kappa = E_q[r_d] / E_q[r_a^2]
     - 1`` with the flag ``abs_kappa_within_cap`` (``|kappa| <= 0.25``), ``uLSIF``, and the
@@ -1066,14 +1088,18 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
         balance_ok = balance_error <= max_balance
     if isinstance(balance_error, Fraction):
         balance_error = float(balance_error)
-    riesz = riesz_diagnostics(r_a, r_d, q)
+    riesz = riesz_diagnostics(r_a, r_d, weights)
     t = dict(thresholds)
+    min_nu2 = float(t['min_nu2_orth'])
+    nu2_ok = riesz['nu2_orth'] > min_nu2
+    if abs(riesz['nu2_orth'] - min_nu2) <= _nu2_orth_window(r_a, r_d, q):
+        nu2_ok = _exact_nu2_orth(r_a, r_d, weights) > Fraction(min_nu2)     # never a rounding artefact
     checks = dict(
         nonnegative=bool((r_a >= 0).all() and (r_d >= 0).all()),
         platt_slope_positive=slopes_ok,
         mass=bool(mass_ok),
         centered_shift_balance=bool(balance_ok),
-        nu2_orth_positive=riesz['nu2_orth'] > t['min_nu2_orth'])
+        nu2_orth_positive=bool(nu2_ok))
     lo, hi = float(a.min()), float(a.max())
     tails = {}
     for offset in t['tail_offsets_mmhg']:
@@ -1166,7 +1192,8 @@ def score_within_state_estimate(
     ``delivered_shift`` when ``moved`` / ``delta`` are not given). Flag strata (USALEEP
     abridged life-table flag 1 vs 3) are post-hoc descriptive only; the flag is never a model
     feature. Each stratum is normalised by the shift delivered within it (``None`` per-mmHg
-    values when nothing in the stratum moves).
+    values when nothing in the stratum moves), with the same ratio influence and the same
+    exact-proportionality recheck (:func:`_exact_proportional`) as the full sample.
 
     Variance (audit C9). ``s_bar`` is estimated from the same rows, so every SE (iid,
     county-clustered, Conley 50/100/250 km and state ``CR1 + t``) aggregates the ratio
@@ -1253,6 +1280,7 @@ def score_within_state_estimate(
                 if stratum_shift > 0:
                     b = est / stratum_shift
                     resid_f = eif[m] - b * shift_per_row[m]
+                    b, resid_f = _exact_proportional(eif[m], shift_per_row[m], b, resid_f)   # as the full sample
                     u_f = (resid_f - float(np.mean(resid_f))) / stratum_shift
                     inf_f = compute_conley_inference(u_f, counties[m], county_locs)
                     se_c, se_100, per_stratum = inf_f['se_cluster'], inf_f['se_spatial_100km'], b

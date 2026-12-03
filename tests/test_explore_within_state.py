@@ -1276,3 +1276,45 @@ def test_run_within_state_rejects_colliding_combination_labels():
         with pytest.raises(ValueError, match='label'):
             ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
                                 null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 3 regressions (astra)
+# ---------------------------------------------------------------------------
+
+def test_ratio_gate_decides_nu2_orth_exactly_near_zero():
+    """astra: the exact nu2_orth is 2^-55 > 0, but float64 gave 0.0 and failed nu2_orth_positive."""
+    r_a, r_d = [.5, 1.5], [np.nextafter(.125, 1.), 2.125]
+    ra, rd, q = np.asarray(r_a), np.asarray(r_d), np.full(2, 0.5)
+    assert float(q @ (2.0 * (rd - ra) - (ra - 1.0) ** 2)) <= 0.0                  # the float64 route
+    for weights in (None, np.array([3.0, 3.0])):
+        gate = ws.evaluate_ratio_gate(r_a, r_d, [100., 108.], [102., 110.], platt_slopes=[1., 1.], weights=weights)
+        assert gate['nu2_orth'] == 2.0 ** -55 and gate['checks']['nu2_orth_positive']
+        assert all(gate['checks'].values()) and len(gate['checks']) == 5 and gate['passed']
+    assert ws.riesz_diagnostics(ra, rd)['nu2_orth'] == 2.0 ** -55
+    zero = ws.evaluate_ratio_gate(r_a, [.125, 2.125], [100., 108.], [102., 110.], platt_slopes=[1., 1.])
+    assert zero['nu2_orth'] == 0.0 and not zero['checks']['nu2_orth_positive'] and not zero['passed']
+    below = ws.evaluate_ratio_gate(r_a, [np.nextafter(.125, 0.), 2.125], [100., 108.], [102., 110.],
+                                   platt_slopes=[1., 1.])
+    assert below['nu2_orth'] == -2.0 ** -56 and not below['checks']['nu2_orth_positive']
+
+
+def test_flag_strata_use_the_exact_proportionality_recheck():
+    """astra: the full sample was exact (0.1, SE 0) but a flag stratum kept 0.09999999999999999 and SE 1.4e-17."""
+    ns, k = 20, 1
+    n = 2 * ns
+    m = np.zeros(n, dtype=bool)
+    m[:k] = m[ns:ns + k] = True
+    flags = np.where(np.arange(n) < ns, 1, 3)
+    y = np.zeros(n)
+    assert float(np.mean(0.2 * m[:ns])) / float(np.mean(2.0 * m[:ns])) != 0.1     # the float64 route
+    s = ws.score_within_state_estimate('p', y, y, 0.2 * m, np.ones(n), np.arange(n) % 2, np.arange(n).astype(str),
+                                       {}, 2 * k / ns, flags, moved=m, delta=2)
+    assert s['one_step']['per_mmhg'] == 0.1 and s['one_step']['se_cluster_per_mmhg'] == 0.0
+    for key in ('flag_1', 'flag_3'):
+        stratum = s['flag_stratified_descriptive'][key]
+        assert stratum['per_mmhg'] == 0.1 and stratum['se_cluster_per_mmhg'] == 0.0
+        assert stratum['se_sp100_per_mmhg'] == 0.0
+    noisy = ws.score_within_state_estimate('p', y, y, 0.2 * m + 1e-9 * np.arange(n), np.ones(n), np.arange(n) % 2,
+                                           np.arange(n).astype(str), {}, 2 * k / ns, flags, moved=m, delta=2)
+    assert noisy['flag_stratified_descriptive']['flag_1']['se_cluster_per_mmhg'] > 0      # not proportional

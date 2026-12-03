@@ -238,7 +238,11 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
 
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
     ``[clip, min(1 - clip, nextafter(1, 0))]`` before ``logit`` (``1 - clip`` rounds to 1.0 once
-    ``clip < 2**-54``, and the upper end must stay below 1). The root of the strictly decreasing score is
+    ``clip < 2**-54``, and the upper end must stay below 1). The score residual is evaluated as
+    ``y expit(-eta) - (1 - y) expit(eta)`` and ``mu*'`` as ``expit(eta) expit(-eta)``, never as
+    ``y - expit(eta)`` or ``p (1 - p)``: near ``mu* = 1`` the complement ``1 - expit(eta)`` rounds to
+    0.0 and would make the score discontinuous (with ``clip = 1e-17`` its root is lost). The root of
+    the strictly decreasing score is
     found on the regression weights normalised to unit total, ``h = q r_a / sum q r_a``, so
     rescaling ``q r_a`` by any positive constant changes neither the optimum nor any stopping
     rule: Newton from ``eps = 0`` is accepted only when ``|sum h (Y - mu_a*)| <= 0.01 * tolerance *
@@ -275,13 +279,29 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
             return np.full_like(base, 0.0 if eps < 0 else 1.0)
         return expit(logit(base) + eps)
 
+    def score_residual(base, eps, yy):
+        """``Y - mu*``; logistic: ``y expit(-eta) - (1 - y) expit(eta)``, so ``1 - expit(eta)`` never rounds to 0."""
+        if likelihood == "identity" or np.isinf(eps):
+            return yy - update(base, eps)
+        eta = logit(base) + eps
+        return yy * expit(-eta) - (1.0 - yy) * expit(eta)
+
+    def derivative(base, eps):
+        """``d mu* / d eps``: 1 (identity) or ``expit(eta) expit(-eta)``, accurate at both ends of (0, 1)."""
+        if likelihood == "identity":
+            return np.ones_like(base)
+        if np.isinf(eps):
+            return np.zeros_like(base)
+        eta = logit(base) + eps
+        return expit(eta) * expit(-eta)
+
     def moment(eps):
-        return float(h[active] @ (y[active] - update(mu[active], eps)))
+        return float(h[active] @ score_residual(mu[active], eps, y[active]))
 
     def guard(eps):
         """The acceptance quantities on unit-total weights: ``sum h (Y - mu_a*)`` and its scale."""
         factual = update(mu, eps)
-        return (float(h @ (y - factual)), max(1.0, float(h @ np.abs(y)), float(h @ np.abs(factual))))
+        return (float(h @ score_residual(mu, eps, y)), max(1.0, float(h @ np.abs(y)), float(h @ np.abs(factual))))
 
     if not active.any():
         epsilon, status = 0.0, "flat"
@@ -297,8 +317,7 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         for step_number in range(1, int(max_newton) + 1):
             iterations = step_number
             residual_now, size_now = guard(epsilon)
-            p = update(mu[active], epsilon)
-            slope = float(h[active] @ (p * (1.0 - p)))
+            slope = float(h[active] @ derivative(mu[active], epsilon))
             step = residual_now / slope if slope > 0 else float("nan")
             # Accept only at the root: a small residual *and* a vanishing Newton step (both invariant to
             # rescaling q r_a), so near-clip flat scores cannot stop far from the root Brent would find.
@@ -329,12 +348,9 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
             status = "converged_brent"
     factual, shifted = update(mu, epsilon), update(md, epsilon)
     require(bool(np.isfinite(factual).all() & np.isfinite(shifted).all()), "nonfinite targeted predictions")
-    correction = r * (y - factual)
+    correction = r * score_residual(mu, epsilon, y)
     value = float(q @ (shifted - y))
-    if likelihood == "identity":
-        d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
-    else:
-        d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
+    d_factual, d_shifted = derivative(mu, epsilon), derivative(md, epsilon)
     denominator = float(q @ (r * d_factual))
     # dvalue/deps over deps/dP: the exact linearisation; at a logistic boundary optimum its exact limit.
     if status == "boundary" and likelihood == "logistic":

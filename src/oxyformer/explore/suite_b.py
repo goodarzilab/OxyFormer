@@ -28,6 +28,7 @@ the tested geometry; it is not a generic causal certification.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -73,16 +74,26 @@ def exact_mtp_truth(scenario: str, a_dev: np.ndarray, z_educ: np.ndarray, z_pov:
     """``psi_true_per_mmhg = mean_target(tau(A_d) - tau(A)) / (delta * mean_target(moved))``.
 
     ``A_d = A + delta`` for movers and ``A`` otherwise (shift-or-stay); the baseline and
-    every error term cancel, so the truth is exact and needs no Monte Carlo.
+    every error term cancel, so the truth is exact and needs no Monte Carlo. The ratio is
+    taken as ``sum_target(tau(A_d) - tau(A)) / (delta * #movers)`` in exact rationals on the
+    float64 effects and rounded once: two separately rounded means (``0.08 / 3`` over
+    ``2 / 3``) would give ``0.04000000000000001`` where the scorer's exact zero-width interval is
+    ``[0.04, 0.04]``.
     """
     target, moved = np.asarray(target, dtype=bool), np.asarray(moved, dtype=bool)
     require(np.isfinite(delta) and delta > 0 and target.any(), 'delta must be positive and targets nonempty')
-    delivered = float(delta * moved[target].mean())
-    require(delivered > 0, 'no movers among targets')
+    n_movers = int(moved[target].sum())
+    require(n_movers > 0, 'no movers among targets')
     a_dev = np.asarray(a_dev, dtype=np.float64)
     tau_0 = treatment_effect(scenario, a_dev, z_educ, z_pov, flags)
     tau_d = treatment_effect(scenario, a_dev + np.where(moved, delta, 0.0), z_educ, z_pov, flags)
-    return float(np.mean((tau_d - tau_0)[target]) / delivered)
+    effect = (tau_d - tau_0)[target]
+    require(bool(np.isfinite(effect).all()), 'treatment effects must be finite')
+    # Exact sum: every float64 is n / 2^e, so the effects are integers on one dyadic scale (fast, no rounding).
+    ratios = [float(v).as_integer_ratio() for v in effect.tolist()]
+    top = max(d.bit_length() - 1 for _, d in ratios)
+    total = Fraction(sum(num << (top - (d.bit_length() - 1)) for num, d in ratios), 1 << top)
+    return float(total / (Fraction(float(delta)) * n_movers))
 
 
 def build_spatial_cholesky(coords_lat_lon: np.ndarray, *, sigma_sp: float = 0.55, range_km: float = 150.0,

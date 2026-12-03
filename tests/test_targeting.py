@@ -410,3 +410,15 @@ def test_weighted_intercept_upper_clip_stays_below_one_for_tiny_clip():
     assert np.isfinite(f.epsilon) and np.isfinite(f.value) and f.status.startswith("converged")
     assert max(f.mu_a) < 1.0 and f.mu_a[0] == pytest.approx(0.5, abs=1e-9)        # 0.5(0 - p) + 0.5(1 - p) = 0
     assert f.value == pytest.approx(-0.5, abs=1e-9)
+
+
+def test_weighted_intercept_logistic_score_uses_the_complement_near_one():
+    """astra: y - expit(eta) rounded 1 - expit(37.9) to 0.0, so with clip = 1e-17 Brent stopped at eps ~ 8e-15."""
+    top = np.nextafter(1.0, 0.0)
+    root = -(logit(top) + logit(1e-17)) / 2                       # 0.5 expit(-(a + e)) = 0.5 expit(b + e)
+    assert 1.0 - expit(logit(top) + root) == 0.0                   # the float64 complement the old score used
+    f = fit_weighted_intercept([1, 0], [.5, .5], [1, 1], [1, 0], [1, 1], clip=1e-17)
+    assert f.status == "converged" and f.epsilon == pytest.approx(root, rel=1e-14)            # 1.20357
+    assert f.value == pytest.approx(expit(root) - 0.5, rel=1e-14)                             # 0.26916
+    term = expit(logit(1e-17) + root)                              # each score term at the root, ~3.3e-17
+    assert abs(f.moment) <= 1e-6 * term and np.isfinite(f.scores).all() and np.isfinite(f.influence).all()
