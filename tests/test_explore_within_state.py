@@ -1488,3 +1488,52 @@ def test_null_label_is_reserved_only_when_the_null_runs():
     with pytest.raises(ValueError, match='label'):
         ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
                             null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# finish-line round (sol)
+# ---------------------------------------------------------------------------
+
+def _tail_county_inputs(seed=0):
+    """2 states x 4 counties; one non-target tail county per state: 6 target counties, n_splits = 2."""
+    base = synthetic_inputs(seed=seed, n_states=2, counties_per_state=4, tracts=3)
+    target = np.asarray([c not in {'01003', '02003'} for c in base.counties])
+    return ws.WithinStateInputs(ids=base.ids, a=base.a, y=base.y, X=np.nan_to_num(base.X), counties=base.counties,
+                                states=base.states, target=target, moved=base.moved & target)
+
+
+def test_null_draw_folds_never_starve_the_inner_folds_of_target_counties():
+    """sol: the draw's exposure-balanced folds put both tail counties in one fold (2 vs 4 training target counties),
+    so inner_splits = 3 aborted a run whose observed folds (3 vs 3) were valid."""
+    data = _tail_county_inputs()
+    target = np.asarray(data.target, bool)
+    observed = ws.make_balanced_county_folds(data.counties, data.states, data.a, 2)
+    a_null, _ = ws.permute_within_state(data.a, data.moved, data.states, 0)
+    rebuilt = ws.make_balanced_county_folds(data.counties, data.states, a_null, 2)
+    assert ws.min_training_target_counties(observed, data.counties, target) == 3
+    assert ws.min_training_target_counties(rebuilt, data.counties, target) == 2           # the starved draw
+    splits, scheme = ws.null_draw_folds(data.counties, data.states, a_null, 2, target, 3, observed)
+    assert scheme == 'target_balanced' and ws.min_training_target_counties(splits, data.counties, target) == 3
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], n_splits=2,
+                              combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]), null_seed=0)
+    assert out['null_fold_schemes'] == ['target_balanced'] and np.isfinite(out['null_distribution']['draws']).all()
+    expected = ws.balanced_county_fold_ids(data.counties, data.states, a_null, 2, target=target)[target]
+    np.testing.assert_array_equal(out['null'].fold_ids, expected)
+    # Target-balanced folds hold floor / ceil of T / n_splits target counties each.
+    ids = ws.balanced_county_fold_ids(data.counties, data.states, a_null, 2, target=target)
+    per_fold = [len(np.unique(data.counties[(ids == f) & target])) for f in range(2)]
+    assert sorted(per_fold) == [3, 3]
+
+
+def test_flag_stratum_shift_is_the_exact_row_shift_mean():
+    """sol: the stratum used shift_per_row[m].mean() while the full sample uses the exact mean rounded once."""
+    n, k = 40, np.arange(40) % 20 < 3                       # 3 movers in each 20-row flag stratum
+    flags = np.where(np.arange(n) < 20, 1, 3)
+    y = np.zeros(n)
+    s = ws.score_within_state_estimate('p', y, y, 0.1 * k, np.ones(n), np.arange(n) % 2, np.arange(n).astype(str),
+                                       {}, ws.exact_delivered_shift(0.1, 6, 40), flags, moved=k, delta=0.1)
+    exact = ws.exact_delivered_shift(0.1, 3, 20)                                       # 0.015000000000000001
+    assert float(np.mean(np.where(k[:20], 0.1, 0.0))) != exact                       # the old stratum mean
+    for key in ('flag_1', 'flag_3'):
+        assert s['flag_stratified_descriptive'][key]['delivered_shift_mmhg'] == exact

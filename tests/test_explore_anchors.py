@@ -2671,3 +2671,71 @@ def test_anchor_null_label_is_reserved_only_when_the_null_runs():
     assert all(an.ANCHOR_NULL_LABEL in out['results'][scheme] for scheme in ('equal_cluster', 'equal_unit'))
     with pytest.raises(ValueError, match='label'):
         an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# finish-line round (sol)
+# ---------------------------------------------------------------------------
+
+def test_integer_codes_treat_serialised_missing_tokens_as_missing():
+    """sol: a CSV round trip writes a missing CODMUNRE as 'NaN', which raised 'non-integer codes'."""
+    codes = an.integer_codes(pd.Series(['001', 'NaN', 'nan', ' None ', 'NA', '<NA>', 'null', '', None]), 'x')
+    assert codes.iloc[0] == '1' and codes.iloc[1:].isna().all()
+    with pytest.raises(ValueError, match='non-integer codes'):
+        an.integer_codes(pd.Series(['1', 'abc']), 'x')
+    births, exposure = colombia_tables()
+    two = births.iloc[[1, 1]].reset_index(drop=True)
+    two.loc[1, 'CODMUNRE'] = 'NaN'
+    frame = an.load_colombia_dane_frame(two, exposure, on_unmatched='drop')
+    assert list(frame.clusters) == ['05001'] and frame.audit['excluded_unmatched_municipalities'] == {'<missing>': 1}
+    for token in ('nan', 'None', '<NA>', 'null'):
+        spelled, blank = births.copy(), births.copy()
+        spelled.loc[0, 'CODMUNRE'], blank.loc[0, 'CODMUNRE'] = token, None
+        a = an.load_colombia_dane_frame(spelled, exposure, on_unmatched='drop')
+        b = an.load_colombia_dane_frame(blank, exposure, on_unmatched='drop')
+        assert list(a.ids) == list(b.ids) and a.audit['excluded_unmatched_municipalities'] == {'25999': 1,
+                                                                                            '<missing>': 1}
+
+
+def _aliased_panel():
+    rng = np.random.default_rng(5)
+    ids, units, psus, strata, a, years = [], [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            for year in (2023, 2024):
+                for r in range(4):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(base + (0.6 if (year == 2024 and p % 5 == 0) else 0.0))
+                    years.append(year)
+    a, units, psus, strata, years = (np.asarray(v) for v in (a, units, psus, strata, years))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    alias = {u: f'cell-{i}' for i, u in enumerate(np.unique(units).tolist())}
+    aliases = np.asarray([alias[u] for u in units.tolist()])
+    common = dict(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                  target=support.supported, moved=support.moved)
+    return common, units, aliases, years
+
+
+def test_run_anchor_forwards_explicit_unit_years_to_the_psu_null():
+    """sol: exposure units labelled 'cell-0', ... (not '<year>:<psu>') could not reach the null: no way to pass years."""
+    common, units, aliases, years = _aliased_panel()
+    kw = dict(delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+              combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')],
+              null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    labelled = an.run_anchor(an.AnchorInputs(exposure_units=units, **common), **kw)
+    aliased = an.AnchorInputs(exposure_units=aliases, **common)
+    with pytest.raises(ValueError, match='pass unit_years'):
+        an.run_anchor(aliased, **kw)
+    on_data = an.run_anchor(an.AnchorInputs(exposure_units=aliases, unit_years=years, **common), **kw)
+    as_argument = an.run_anchor(aliased, unit_years=years, **kw)
+    for run in (on_data, as_argument):
+        for scheme in ('equal_cluster', 'equal_unit'):
+            assert run['null_distribution'][scheme]['draws'] == labelled['null_distribution'][scheme]['draws']
+    with pytest.raises(ValueError, match='unit_years needs exposure_units'):
+        an.AnchorInputs(unit_years=years, **common)

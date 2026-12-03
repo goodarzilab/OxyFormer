@@ -315,10 +315,15 @@ def compute_within_state_support(
 # ---------------------------------------------------------------------------
 
 def balanced_county_fold_ids(counties: np.ndarray, states: np.ndarray, a: np.ndarray,
-                             n_splits: int = 5) -> np.ndarray:
+                             n_splits: int = 5, *, target: np.ndarray | None = None) -> np.ndarray:
     """Fold per row: counties sorted by mean exposure inside each state, dealt round-robin.
 
     The deal starts at ``state_index % n_splits`` so small states do not all fill fold 0.
+    With ``target`` (a row mask) the counties holding a target and the other counties are
+    dealt separately, each by one round-robin pointer running on across the states (still
+    exposure-sorted within each state): every fold then holds ``floor`` or ``ceil`` of
+    ``T / n_splits`` of the ``T`` target counties, which maximises the fewest target counties
+    any fold trains on (``T - ceil(T / n_splits)``).
     """
     counties, states = np.asarray(counties), np.asarray(states)
     a = np.asarray(a, dtype=np.float64)
@@ -330,21 +335,37 @@ def balanced_county_fold_ids(counties: np.ndarray, states: np.ndarray, a: np.nda
     means = np.bincount(inverse, weights=a) / np.bincount(inverse)
     county_mean = dict(zip(labels.tolist(), means.tolist()))
     fold_of: dict[Any, int] = {}
-    for si, state in enumerate(sorted(set(state_of.values()))):
-        members = sorted((c for c, s in state_of.items() if s == state), key=lambda c: (county_mean[c], c))
-        for rank, c in enumerate(members):
-            fold_of[c] = (rank + si) % n_splits
+    ordered_states = sorted(set(state_of.values()))
+    if target is None:
+        for si, state in enumerate(ordered_states):
+            members = sorted((c for c, s in state_of.items() if s == state), key=lambda c: (county_mean[c], c))
+            for rank, c in enumerate(members):
+                fold_of[c] = (rank + si) % n_splits
+    else:
+        mask = np.asarray(target, dtype=bool)
+        require(mask.shape == counties.shape, 'target is misaligned with the counties')
+        holds = dict(zip(labels.tolist(), (np.bincount(inverse.reshape(-1), weights=mask) > 0).tolist()))
+        for group in (True, False):                 # target counties, then the others: one pointer each
+            pointer = 0
+            for state in ordered_states:
+                members = sorted((c for c, s in state_of.items() if s == state and holds[c] is group),
+                                 key=lambda c: (county_mean[c], c))
+                for c in members:
+                    fold_of[c] = pointer % n_splits
+                    pointer += 1
     return np.asarray([fold_of[c] for c in counties.tolist()], dtype=int)
 
 
 def make_balanced_county_folds(counties: np.ndarray, states: np.ndarray, a: np.ndarray,
-                               n_splits: int = 5) -> list[tuple[np.ndarray, np.ndarray]]:
+                               n_splits: int = 5, *, target: np.ndarray | None = None
+                               ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Whole-county atomic outer folds as ``(train_rows, eval_rows)`` pairs.
 
     Each county falls in exactly one evaluation fold, so train and eval never share
-    a county, and each state's exposure gradient is spread across all folds.
+    a county, and each state's exposure gradient is spread across all folds. ``target``
+    balances the target counties across folds separately (:func:`balanced_county_fold_ids`).
     """
-    fold_ids = balanced_county_fold_ids(counties, states, a, n_splits)
+    fold_ids = balanced_county_fold_ids(counties, states, a, n_splits, target=target)
     counties = np.asarray(counties)
     splits = []
     for fold in range(n_splits):
@@ -1301,7 +1322,9 @@ def score_within_state_estimate(
             m = flags == flag
             if m.sum() >= MIN_STRATUM_ROWS:
                 est = float(np.mean(eif[m]))
-                stratum_shift = float(shift_per_row[m].mean())
+                # The stratum's exact row-shift mean, as the full sample's s_bar (a constant shift is itself).
+                stratum_shift = (exact_delivered_shift(delta, int(moved[m].sum()), int(m.sum()))
+                                 if moved is not None else s_bar)
                 se_c = se_100 = per_stratum = None
                 if stratum_shift > 0:
                     b = est / stratum_shift
@@ -1431,6 +1454,33 @@ def _ratio_gates(fits: CrossFitResult, names: Sequence[str], a_t: np.ndarray, a_
                                       platt_slopes=[p['slope'] for p in fits.platt[name]]) for name in names}
 
 
+def min_training_target_counties(splits: Sequence[tuple[np.ndarray, np.ndarray]], counties: np.ndarray,
+                                 target: np.ndarray) -> int:
+    """The fewest distinct target counties any fold trains on (the origin classifier's inner-fold groups)."""
+    counties, target = np.asarray(counties), np.asarray(target, dtype=bool)
+    return min(len(np.unique(counties[tr[target[tr]]])) for tr, _ in splits)
+
+
+def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray, n_splits: int,
+                    target: np.ndarray, required: int,
+                    observed: Sequence[tuple[np.ndarray, np.ndarray]]) -> tuple[list, str]:
+    """One permutation draw's outer folds and how they were built.
+
+    ``'exposure_balanced'``: rebuilt from the draw's own exposures, as the observed folds were.
+    When that leaves some fold fewer than ``required`` training target counties (the g learners'
+    inner folds), ``'target_balanced'``: target and other counties balanced separately, which
+    trains every fold on at least ``T - ceil(T / n_splits)`` target counties, never fewer than the
+    observed folds did. ``'observed'``: the observed folds, only if even that falls short.
+    """
+    splits = make_balanced_county_folds(counties, states, a_null, n_splits)
+    if min_training_target_counties(splits, counties, target) >= required:
+        return splits, 'exposure_balanced'
+    splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=target)
+    if min_training_target_counties(splits, counties, target) >= required:
+        return splits, 'target_balanced'
+    return list(observed), 'observed'
+
+
 def _indicator(values: Any, name: str) -> np.ndarray:
     """A boolean mask from a boolean or 0/1 (int or float) indicator; anything else raises."""
     v = np.asarray(values)
@@ -1512,21 +1562,24 @@ def run_within_state(
                               g_learner=g, ratio_gate=gates[g],
                               inference_tier=INFERENCE_TIERS[0] if gates[g]['passed'] else INFERENCE_TIERS[1])
         unpermuted.setdefault((q, g), (label, results[label]['one_step']['per_mmhg']))
-    null = null_distribution = null_gate = None
+    null = null_distribution = null_gate = fold_schemes = None
     null_delivered = None
     if null_learners is not None:
         nq, ng = null_learners
         require(bool(nq) and bool(ng), 'null requires a Q and a g learner')
         qn, gn = nq[0].name, ng[0].name
-        draws, seeds = [], []
+        required = max([int(getattr(g, 'inner_splits', 2)) for g in ng] + [2])
+        draws, seeds, fold_schemes = [], [], []
         for k in range(int(n_null_perms)):
             seed_k = int(null_seed) + k
             a_null, moved_null = permute_within_state(data.a, data.moved, data.states, seed_k)
             null_data = WithinStateInputs(ids=data.ids, a=a_null, y=data.y, X=data.X, counties=data.counties,
                                           states=data.states, target=data.target, moved=moved_null)
-            # The folds are exposure-balanced: each draw rebuilds them from its own exposures, exactly as the
-            # observed statistic built its folds from the observed ones.
-            splits_k = make_balanced_county_folds(data.counties, data.states, a_null, n_splits)
+            # The folds are exposure-balanced: each draw rebuilds them from its own exposures, as the observed
+            # statistic did, unless that would starve the g learners' inner folds of target counties.
+            splits_k, scheme_k = null_draw_folds(data.counties, data.states, a_null, n_splits, target, required,
+                                                 splits)
+            fold_schemes.append(scheme_k)
             fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1],
                                                   g_learners=ng if k == 0 else ng[:1], all_states=all_states, log=log)
@@ -1561,7 +1614,7 @@ def run_within_state(
                                                  primary_observed=primary_observed, primary_label=reference)
         results[NULL_LABEL]['null_distribution'] = null_distribution
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
-                null_delivered_shift=null_delivered, folds=fits.folds, platt=fits.platt, ratio_gates=gates,
+                null_delivered_shift=null_delivered, null_fold_schemes=fold_schemes, folds=fits.folds, platt=fits.platt, ratio_gates=gates,
                 null_ratio_gate=null_gate, selected_g_learner=selection['selected_g_learner'],
                 inference_tier=selection['inference_tier'], g_selection=selection,
                 null_distribution=null_distribution)

@@ -138,6 +138,7 @@ from oxyformer.explore.within_state import (
     gbm_regressor_factory,
     logit_classifier_factory,
     make_balanced_county_folds,
+    null_draw_folds,
     select_g_learner,
     summarize_null_draws,
     tabicl_classifier_factory,
@@ -476,16 +477,25 @@ def _numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors='coerce')
 
 
+MISSING_TEXT = frozenset({'nan', 'none', 'na', '<na>', 'null'})   # CSV spellings of a missing cell
+
+
+def _missing_text(text: pd.Series) -> np.ndarray:
+    """Missing cells: ``NA``, blank, or a serialised missing token (:data:`MISSING_TEXT`, any case)."""
+    return (text.isna() | (text == '') | text.str.lower().isin(MISSING_TEXT)).to_numpy(dtype=bool)
+
+
 def integer_codes(series: pd.Series, field: str) -> pd.Series:
     """Integer survey codes as canonical decimal strings; missing values stay ``NaN``.
 
     ``3``, ``'3'``, ``' 03 '`` and ``3.0`` (a float column produced by a missing cell)
-    all become ``'3'``; ``None``, ``NaN`` and blank strings are missing. A present value
-    that is not an integer (``3.5``, ``'abc'``, ``inf``) raises ``ValueError`` rather
+    all become ``'3'``; ``None``, ``NaN``, blank strings and CSV-serialised missing tokens
+    (``'nan'``, ``'NaN'``, ``'None'``, ``'NA'``, ``'<NA>'``, ``'null'``) are missing. A present
+    value that is not an integer (``3.5``, ``'abc'``, ``inf``) raises ``ValueError`` rather
     than silently becoming a new code. Callers zero-pad where a code has a fixed width.
     """
     text = series.astype('string').str.strip()
-    missing = (text.isna() | (text == '')).to_numpy(dtype=bool)
+    missing = _missing_text(text)
     numbers = pd.to_numeric(text.fillna('nan').astype(object).where(~missing, 'nan'),
                             errors='coerce').to_numpy(dtype=np.float64)
     with np.errstate(invalid='ignore'):
@@ -536,7 +546,7 @@ def _code_text(series: pd.Series) -> pd.Series:
     rejects it (on the eligible rows) exactly as before.
     """
     text = series.astype('string').str.strip()
-    missing = (text.isna() | (text == '')).to_numpy(dtype=bool)
+    missing = _missing_text(text)                   # the same missing cells as integer_codes
     numbers = pd.to_numeric(text.fillna('nan').astype(object).where(~missing, 'nan'),
                             errors='coerce').to_numpy(dtype=np.float64)
     with np.errstate(invalid='ignore'):
@@ -1436,6 +1446,7 @@ class AnchorInputs:
     moved: np.ndarray
     outcome_kind: str = 'continuous'
     exposure_units: np.ndarray | None = None   # year cells of persistent physical PSUs (Peru); None: the clusters
+    unit_years: np.ndarray | None = None       # survey year per row for exposure units not labelled '<year>:<psu>'
 
     def __post_init__(self) -> None:
         _check(self.outcome_kind in OUTCOME_KINDS, f'outcome_kind must be one of {OUTCOME_KINDS}')
@@ -1443,6 +1454,9 @@ class AnchorInputs:
         if self.outcome_kind == 'binary':           # binary is strict; an explicit continuous kind may take any values
             _check(bool(np.isfinite(y).all() and np.isin(y, (0.0, 1.0)).all()),
                    'a binary anchor outcome must be coded 0/1')
+        if self.unit_years is not None:
+            _check(self.exposure_units is not None, 'unit_years needs exposure_units')
+            _check(len(self.unit_years) == len(self.ids), 'unit_years are misaligned')
         if self.exposure_units is None:
             cluster_table(self.a, self.clusters, self.strata)
         else:
@@ -2304,6 +2318,7 @@ def run_anchor(
     null_learners: tuple[Sequence[QLearner], Sequence[GLearner]] | None = None,
     combos: Sequence[tuple[str, str, str]] = ANCHOR_COMBOS, weight_schemes: Mapping[str, Any] | None = None,
     n_splits: int = 5, null_seed: int = NULL_SEED, n_null_perms: int = 1, log: Callable[[str], None] | None = None,
+    unit_years: Any = None,
 ) -> dict:
     """Cross-fit every learner on shared whole-cluster folds; score each (Q, g) under each weight scheme.
 
@@ -2347,6 +2362,9 @@ def run_anchor(
     s_t = ws_data.states[target]
     units = None if data.exposure_units is None else np.asarray(data.exposure_units)
     units_t = c_t if units is None else units[target]
+    # Explicit survey years for the year-aligned PSU null (units not labelled '<year>:<psu>'); argument first.
+    years = unit_years if unit_years is not None else data.unit_years
+    _check(years is None or units is not None, 'unit_years needs exposure_units')
     schemes = dict(weight_schemes) if weight_schemes is not None else dict(
         equal_cluster=anchor_weights('equal_cluster', c_t), equal_unit=anchor_weights('equal_unit', c_t))
     _check(bool(schemes), 'at least one weight scheme is required')
@@ -2376,21 +2394,26 @@ def run_anchor(
     unpermuted_value = {name: {label: results[name][label]['one_step']['per_mmhg'] for label in results[name]}
                         for name in schemes}
     null: CrossFitResult | None = None
-    null_r_w = null_r_w_d = null_platt = null_gates = null_distribution = None
+    null_r_w = null_r_w_d = null_platt = null_gates = null_distribution = fold_schemes = None
     if null_learners is not None:
         nq, ng = null_learners
         _check(bool(nq) and bool(ng), 'the null requires a Q and a g learner')
         nq = route_q_learners(data.outcome_kind, nq)
         qn, gn = nq[0].name, ng[0].name
+        required = max([int(getattr(g, 'inner_splits', 2)) for g in ng] + [2])
         draws: dict[str, list[float]] = {name: [] for name in schemes}
-        seeds = []
+        seeds, fold_schemes = [], []
         for k in range(int(n_null_perms)):
             seed_k = int(null_seed) + k
             a_null, moved_null = permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties,
-                                                                ws_data.states, seed_k, exposure_units=units)
+                                                                ws_data.states, seed_k, exposure_units=units,
+                                                                unit_years=years)
             null_data = replace(ws_data, a=a_null, moved=moved_null)
-            # Exposure-balanced folds: rebuilt from each draw's exposures, as the observed folds were.
-            splits_k = make_balanced_county_folds(ws_data.counties, ws_data.states, a_null, n_splits)
+            # Exposure-balanced folds rebuilt from each draw's exposures, as the observed folds were, unless that
+            # would starve the g learners' inner folds of target clusters (within_state.null_draw_folds).
+            splits_k, scheme_k = null_draw_folds(ws_data.counties, ws_data.states, a_null, n_splits, target,
+                                                 required, splits)
+            fold_schemes.append(scheme_k)
             fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1], g_learners=[],
                                                   all_states=all_strata, log=log)
@@ -2438,6 +2461,7 @@ def run_anchor(
                 n_strata=len(all_strata), delivered_shift_mmhg=float(delta * n_m / n_t), results=results,
                 folds=fits.folds, platt=platt, null_platt=null_platt, r_a=r_w, r_d=r_w_d, null_r_a=null_r_w,
                 null_r_d=null_r_w_d, fits=fits, null=null, null_seed=int(null_seed) if null is not None else None,
+                null_fold_schemes=fold_schemes,
                 n_null_perms=int(n_null_perms) if null is not None else None, ratio_gates=gates,
                 null_ratio_gates=null_gates,
                 selected_g_learner={k: v['selected_g_learner'] for k, v in selection.items()},
