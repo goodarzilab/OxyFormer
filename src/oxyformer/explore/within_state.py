@@ -834,9 +834,10 @@ def _normalised_target_weights(weights: np.ndarray | None, n: int) -> np.ndarray
     if weights is None:
         return np.full(n, 1.0 / n)
     w = np.asarray(weights, dtype=np.float64)
-    require(w.shape == (n,) and np.isfinite(w).all() and (w >= 0).all() and w.sum() > 0,
+    require(w.shape == (n,) and np.isfinite(w).all() and (w >= 0).all() and (w > 0).any(),
             'target weights must be finite, nonnegative and aligned with a positive sum')
-    return w / w.sum()
+    unit = w / float(w.max())                  # in [0, 1] first: sum(w) overflows for weights near 1e308
+    return unit / float(unit.sum())
 
 
 def design_cluster_dof(states: np.ndarray, *, weights: np.ndarray | None = None,
@@ -987,6 +988,22 @@ def riesz_diagnostics(r_a: np.ndarray, r_d: np.ndarray, weights: np.ndarray | No
                 kappa=kappa, abs_kappa=None if kappa is None else abs(kappa))
 
 
+def _balance_window(r_a: np.ndarray, a: np.ndarray, a_d: np.ndarray, q: np.ndarray, a_bar: float,
+                    delivered: float, ratio: float) -> float:
+    """Float64 error bound of the centred shift-balance ratio ``E_q[(r_a - 1)(A - A_bar)] / E_q[d - A]``.
+
+    Both dot products carry absolute error up to ``4 (n + 4) eps`` times their absolute-value
+    sums, which scale with ``|A|`` (``A_bar`` is rounded at the exposure's magnitude) rather than
+    with the delivered shift, so the ratio's error is ``(err_num + |ratio| err_den) / |delivered|``:
+    an exposure near 128 mmHg with a ``2^-28`` delivered shift leaves ~1e-3, far above any fixed
+    tolerance. At least ``1e-7 (1 + |ratio|)``.
+    """
+    unit = 4.0 * (len(a) + 4) * float(np.finfo(np.float64).eps)
+    err_num = unit * float(q @ ((np.abs(r_a) + 1.0) * (np.abs(a) + abs(a_bar))))
+    err_den = unit * float(q @ (np.abs(a_d) + np.abs(a)))
+    return max(1e-7 * (1.0 + abs(ratio)), (err_num + abs(ratio) * err_den) / abs(delivered))
+
+
 def _nu2_orth_window(r_a: np.ndarray, r_d: np.ndarray, q: np.ndarray) -> float:
     """Float64 error bound of ``q @ (2 (r_d - r_a) - (r_a - 1)^2)`` (with normalised ``q``), at least ``1e-12``."""
     scale = float(q @ (2.0 * np.abs(r_d) + 2.0 * np.abs(r_a) + (np.abs(r_a) + 1.0) ** 2))
@@ -1031,7 +1048,8 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
       arithmetic so rounding ``E_q[r_a]`` before subtracting 1 cannot flip the check;
     * ``centered_shift_balance``: ``|E_q[(r_a - 1)(A - E_q[A])] / E_q[d(A, X) - A] - 1| <= 0.20``
       (the reweighted mean exposure moves by the delivered shift), recomputed in exact rational
-      arithmetic when the float64 error is near the threshold;
+      arithmetic whenever the float64 error is within its rounding bound of the threshold
+      (:func:`_balance_window`, which grows as ``|A| / |delivered|``);
     * ``nu2_orth_positive``: ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2] = -1 - uLSIF > 0``,
       i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss; within the
       float64 error bound of the threshold it is decided on the exact rational
@@ -1069,7 +1087,8 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
     balance_ratio = centered / delivered if delivered != 0 else None
     balance_error = abs(balance_ratio - 1.0) if balance_ratio is not None else None
     max_balance = float(thresholds['max_shift_balance_error'])
-    if balance_error is not None and abs(balance_error - max_balance) <= 1e-7 * (1.0 + abs(balance_ratio)):
+    if balance_error is not None and abs(balance_error - max_balance) <= _balance_window(
+            r_a, a, a_d, q, a_bar, delivered, balance_ratio):
         # Near the threshold the float64 ratio of two centred dot products can round either way: recompute
         # sum w (r_a - 1)(A - A_bar) / sum w (d - A) exactly in rationals and decide on that.
         raw = np.ones(n) if weights is None else np.asarray(weights, dtype=np.float64)
@@ -1240,17 +1259,19 @@ def score_within_state_estimate(
     u_ratio = (resid - float(np.mean(resid))) / s_bar
     inf = compute_conley_inference(u_ratio, counties, county_locs)
     inf_fixed = compute_conley_inference(eif - psi, counties, county_locs)
-    # Hajek: psi = mean(plugin) + mean(r e) / mean(r) - mean(e), e = y - mu_a. Its influence
-    # function includes the delta-method term for estimating mean(r): (r / r_bar)(e - c).
-    mean_r = float(np.mean(r_a))
+    # Hajek: psi = mean(plugin) + mean(r e) / mean(r) - mean(e), e = y - mu_a, c = mean(r e) / mean(r). Its
+    # influence carries the delta-method term for mean(r): (r / r_bar)(e - c) - e + c = ((r - r_bar) / r_bar)(e - c).
+    mean_r = float(r_a[0]) if bool((r_a == r_a[0]).all()) else float(np.mean(r_a))   # a constant is its own mean
     residual = y - mu_a
     c_hajek = float(np.mean(r_a * residual)) / mean_r
-    psi_hajek = float(np.mean(plugin)) + c_hajek - float(np.mean(residual))
+    # Uncentred Hajek row score phi^H = plugin + ((r - r_bar) / r_bar)(e - c), mean psi^H: the augmentation is one
+    # product, never (r / r_bar)(e - c) - e with c re-added, so a constant ratio leaves exactly the plug-in.
+    phi_hajek = plugin + ((r_a - mean_r) / mean_r) * (residual - c_hajek)
+    psi_hajek = float(np.mean(phi_hajek))
     beta_hajek = psi_hajek / s_bar
-    eif_hajek = plugin + (r_a / mean_r) * (residual - c_hajek) - residual
-    eif_hajek_c = eif_hajek - np.mean(eif_hajek)
-    resid_hajek = (eif_hajek + c_hajek) - beta_hajek * shift_per_row        # mean(eif_hajek) = psi_hajek - c
-    beta_hajek, resid_hajek = _exact_proportional(eif_hajek + c_hajek, shift_per_row, beta_hajek, resid_hajek)
+    eif_hajek_c = phi_hajek - psi_hajek
+    resid_hajek = phi_hajek - beta_hajek * shift_per_row
+    beta_hajek, resid_hajek = _exact_proportional(phi_hajek, shift_per_row, beta_hajek, resid_hajek)
     u_ratio_hajek = (resid_hajek - float(np.mean(resid_hajek))) / s_bar
     inf_hajek = compute_conley_inference(u_ratio_hajek, counties, county_locs)
     inf_hajek_fixed = compute_conley_inference(eif_hajek_c, counties, county_locs)

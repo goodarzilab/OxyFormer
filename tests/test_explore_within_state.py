@@ -1318,3 +1318,76 @@ def test_flag_strata_use_the_exact_proportionality_recheck():
     noisy = ws.score_within_state_estimate('p', y, y, 0.2 * m + 1e-9 * np.arange(n), np.ones(n), np.arange(n) % 2,
                                            np.arange(n).astype(str), {}, 2 * k / ns, flags, moved=m, delta=2)
     assert noisy['flag_stratified_descriptive']['flag_1']['se_cluster_per_mmhg'] > 0      # not proportional
+
+
+# ---------------------------------------------------------------------------
+# fresh deep review-gate round 1 regressions (astra, terra)
+# ---------------------------------------------------------------------------
+
+def _balance_case(factor):
+    p, delta, D = 2.0 ** -16, 2.0 ** -12, 2.0 + 2.0 ** -30
+    a = np.array([128.0 + D, 128.0])
+    r = np.array([0.9375 + factor * delta / ((1 - p) * D), 0.9375])
+    return r, a, a + np.array([delta, 0.0]), np.array([p, 1 - p])
+
+
+def test_centered_shift_balance_window_scales_with_exposure_over_delivered_shift():
+    """astra: A ~ 128 mmHg with a 2^-28 delivered shift; rounding A_bar at 128 moved the true balance error 0.19999999
+    to 0.2000002, outside the fixed 1e-7 window, so the gate failed without its exact recheck."""
+    from fractions import Fraction
+    for factor, passes in ((0.80000001, True), (0.79999999, False)):
+        r, a, a_d, w = _balance_case(factor)
+        fw, fr, fa, fd = ([Fraction(float(v)) for v in x] for x in (w, r, a, a_d))
+        a_mean = sum(wi * ai for wi, ai in zip(fw, fa)) / sum(fw)
+        exact = (sum(wi * (ri - 1) * (ai - a_mean) for wi, ri, ai in zip(fw, fr, fa))
+                 / sum(wi * (di - ai) for wi, ai, di in zip(fw, fa, fd)))
+        assert (abs(exact - 1) <= Fraction(1, 5)) is passes
+        gate = ws.evaluate_ratio_gate(r, r + 0.1, a, a_d, weights=w, platt_slopes=[1.0])
+        assert gate['checks']['centered_shift_balance'] is passes and gate['passed'] is passes
+        assert gate['shift_balance_error'] == float(abs(exact - 1))
+    r, a, a_d, w = _balance_case(0.80000001)
+    q = ws._normalised_target_weights(w, 2)
+    float_error = abs(float(q @ ((r - 1.0) * (a - float(q @ a)))) / float(q @ (a_d - a)) - 1.0)
+    assert float_error - 0.2 > 1e-7 * (1 + 0.8)                                  # outside the old fixed window
+
+
+def test_hajek_augmentation_is_exactly_zero_for_a_constant_ratio():
+    """astra: (r / r_bar)(e - c) - e, then + c, left a residue on the treated row: beta^H = 3.3e-16, CI off zero."""
+    mu = np.full(6, 70.0)
+    m = np.array([False] * 5 + [True])
+    c = 10.0 / 6.0
+    assert ((10.0 - c) - 10.0) + c != 0.0                                        # the old subtract-then-add
+    for ratio in (1.0, 0.1, 3.0):
+        h = ws.score_within_state_estimate('test', mu + 10 * m, mu, mu, np.full(6, ratio), np.zeros(6, int),
+                                           np.arange(6).astype(str), {}, 2 / 6, moved=m, delta=2.0)['hajek_one_step']
+        assert h['psi'] == 0.0 and h['per_mmhg'] == 0.0 and h['ci95_sp100_per_mmhg'] == [0.0, 0.0]
+        assert h['se_cluster_per_mmhg'] == 0.0 and h['se_iid_per_mmhg'] == 0.0
+    # A non-constant ratio keeps the delta-method term: same estimate and SE as the textbook form.
+    rng = np.random.default_rng(7)
+    n = 50
+    y, mu_a = rng.normal(size=n), rng.normal(size=n)
+    mu_d, r_a = mu_a + 0.3, np.exp(rng.normal(0.0, 0.4, n))
+    moved = rng.random(n) < 0.5
+    s = ws.score_within_state_estimate('h', y, mu_a, mu_d, r_a, np.arange(n) % 2, np.arange(n).astype(str), {},
+                                       float(np.mean(2.0 * moved)), moved=moved, delta=2.0)['hajek_one_step']
+    e, rb_ = y - mu_a, float(np.mean(r_a))
+    cc = float(np.mean(r_a * e)) / rb_
+    psi = float(np.mean(mu_d - mu_a)) + cc - float(np.mean(e))
+    phi = (mu_d - mu_a) + (r_a / rb_) * (e - cc) - e + cc                       # the old row score
+    shift = 2.0 * moved
+    resid = phi - (psi / float(np.mean(shift))) * shift
+    u = (resid - float(np.mean(resid))) / float(np.mean(shift))
+    reference = ws.compute_conley_inference(u, np.arange(n).astype(str), {})
+    assert s['psi'] == pytest.approx(psi, rel=1e-12)
+    assert s['se_cluster_per_mmhg'] == pytest.approx(reference['se_cluster'], rel=1e-10)
+
+
+def test_target_weights_are_normalised_by_their_maximum_first():
+    """terra / astra: w / w.sum() overflowed for weights near 1e308 (sum -> inf, every q -> 0)."""
+    r_a, r_d = np.array([0.8, 1.4]), np.array([1.4, 1.4])
+    ref = ws.evaluate_ratio_gate(r_a, r_d, [100., 110.], [103., 110.], platt_slopes=[1.0])
+    for big in (np.array([1e308, 1e308]), np.ldexp(np.ones(2), 1023)):
+        np.testing.assert_array_equal(ws._normalised_target_weights(big, 2), [0.5, 0.5])
+        gate = ws.evaluate_ratio_gate(r_a, r_d, [100., 110.], [103., 110.], platt_slopes=[1.0], weights=big)
+        assert gate['passed'] == ref['passed'] and gate['nu2_orth'] == ref['nu2_orth']
+        assert gate['shift_balance_error'] == ref['shift_balance_error'] and gate['mass_error'] == ref['mass_error']

@@ -2542,3 +2542,60 @@ def test_peru_canonicalises_codes_and_numbers_before_deduplicating_households():
     np.testing.assert_array_equal(frame.a, base.a)
     with pytest.raises(ValueError, match='RECH0 households'):                     # a genuine conflict still raises
         an.load_peru_endes_frame({2023: modules_with({'UBIGEO': '010102'})})
+
+
+# ---------------------------------------------------------------------------
+# fresh deep review-gate round 1 regressions (terra, astra)
+# ---------------------------------------------------------------------------
+
+def test_anchor_weights_are_normalised_by_their_maximum_first():
+    """terra / astra: w / w.sum() overflowed for 1e308 or 2^1023 weights (sum -> inf, every weight -> 0)."""
+    args = (np.array([0., 0.]), np.array([0., 0.]), np.array([0.2, 0.4]), np.array([1., 1.]), np.array([True, True]),
+            1.0)
+    big = an.per_mmhg_influence(*args, np.array([1e308, 1e308]))
+    unit = an.per_mmhg_influence(*args, np.ones(2))
+    beta, psi, s_bar = big[:3]
+    assert s_bar == 1.0 and beta == pytest.approx(0.3, rel=1e-15) and big[:3] == unit[:3]   # 0.1 + 0.2 in float64
+    for x, y in zip(big[3:], unit[3:]):
+        np.testing.assert_array_equal(x, y)
+    common = ('check', [10., 12.], [9., 11.], [10., 12.], [1., 1.], [0, 1], ['P', 'Q'], [True, True], 1.)
+    s = an.score_anchor_estimate(*common, np.ldexp(np.array([1., 1.5]), 1023))
+    assert s['delivered_shift_mmhg'] == 1.0 and s['one_step']['psi'] == 1.0 and s['one_step']['per_mmhg'] == 1.0
+    small = an.score_anchor_estimate(*common, np.array([2., 3.]))
+    assert s['one_step'] == small['one_step'] and s['hajek_one_step'] == small['hajek_one_step']
+    # The population-weighted deficit helpers divide by the maximum (per area) first as well.
+    z = np.array([0.0, 3000.0, 1000.0, 2000.0])
+    assert an.population_weighted_pio2_deficit(z, [1e308] * 4) == an.population_weighted_pio2_deficit(z, [1.0] * 4)
+    assert an.aggregate_then_transform_pio2_deficit(z, [1e308] * 4) == an.aggregate_then_transform_pio2_deficit(
+        z, [1.0] * 4)
+    by_area = an.population_weighted_pio2_deficit(z, [1e308, 1e308, 1e-300, 1e-300], groups=['A', 'A', 'B', 'B'])
+    assert by_area == an.population_weighted_pio2_deficit(z, [1.0] * 4, groups=['A', 'A', 'B', 'B'])
+
+
+def test_anchor_hajek_influence_has_no_cancellation_for_a_constant_ratio():
+    """Same flaw as within_state's Hajek row score: (r / r_bar)(e - c) - e left a residue for constant r."""
+    y = np.array([70.0] * 5 + [80.0])
+    mu = np.full(6, 70.0)
+    for ratio in (1.0, 0.1):
+        psi, u = an.hajek_influence(y, mu, mu, np.full(6, ratio), np.ones(6))
+        assert psi == 0.0 and (u == 0.0).all()
+
+
+def test_unit_years_are_parsed_as_integer_years():
+    """astra: astype(str) made 2024.0 and '2024' two years (another permutation) and NaN a year 'nan'."""
+    a, psus, strata = np.array([1., 2., 3., 4.]), np.array(list('ABCD')), np.full(4, 'S')
+    units = np.array(['u1', 'u2', 'u3', 'u4'])
+
+    def permute(years):
+        return an.permute_cluster_within_stratum(a, np.zeros(4, bool), psus, strata, seed=3, exposure_units=units,
+                                                 unit_years=years)[0]
+
+    reference = permute(np.array([2024] * 4))
+    mixed = np.array([2024.0, '2024', 2024.0, '2024'], dtype=object)
+    assert len(set(np.asarray(mixed).astype(str).tolist())) == 2                  # the old spelling split
+    for years in (mixed, np.array(['2024', ' 2024 ', '2024.0', 2024], dtype=object)):
+        np.testing.assert_array_equal(permute(years), reference)
+    for bad in ([2024.0, np.nan, 2024.0, np.nan], [2024, None, 2024, 2024], [2024, 2024.5, 2024, 2024],
+                [2024, 'abc', 2024, 2024]):
+        with pytest.raises(ValueError):
+            permute(np.array(bad, dtype=object))

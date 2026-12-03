@@ -212,14 +212,19 @@ def population_weighted_pio2_deficit(elevation_m: Any, weights: Any,
     deficit = elevation_m_to_pio2_deficit_mmhg(z)       # transform first, per fine cell
     w = _positive_weights(np.asarray(weights).reshape(-1), len(z))
     if groups is None:
-        _check(w.sum() > 0, 'weights sum to zero')
-        return float(np.sum(w * deficit) / np.sum(w))
+        _check(bool((w > 0).any()), 'weights sum to zero')
+        u = w / float(w.max())                          # max first: the weight sum never overflows
+        return float(np.sum(u * deficit) / np.sum(u))
     groups = np.asarray(groups).reshape(-1)
     _check(groups.shape == z.shape, 'groups are misaligned with elevations')
     labels, inverse = np.unique(groups, return_inverse=True)
-    total = np.bincount(inverse, weights=w, minlength=len(labels))
-    _check(bool((total > 0).all()), 'an area has zero total weight')
-    mean = np.bincount(inverse, weights=w * deficit, minlength=len(labels)) / total
+    inverse = inverse.reshape(-1)
+    top = np.zeros(len(labels))
+    np.maximum.at(top, inverse, w)                       # each area's own maximum: no overflow, no cross-area underflow
+    _check(bool((top > 0).all()), 'an area has zero total weight')
+    u = w / top[inverse]
+    total = np.bincount(inverse, weights=u, minlength=len(labels))
+    mean = np.bincount(inverse, weights=u * deficit, minlength=len(labels)) / total
     return {label: float(v) for label, v in zip(labels.tolist(), mean.tolist())}
 
 
@@ -227,8 +232,9 @@ def aggregate_then_transform_pio2_deficit(elevation_m: Any, weights: Any) -> flo
     """The forbidden ordering (average elevation, then transform), kept only as a diagnostic."""
     z = np.asarray(elevation_m, dtype=np.float64).reshape(-1)
     w = _positive_weights(np.asarray(weights).reshape(-1), len(z))
-    _check(w.sum() > 0, 'weights sum to zero')
-    return float(elevation_m_to_pio2_deficit_mmhg(np.sum(w * z) / np.sum(w)))
+    _check(bool((w > 0).any()), 'weights sum to zero')
+    u = w / float(w.max())                              # max first: the weight sum never overflows
+    return float(elevation_m_to_pio2_deficit_mmhg(np.sum(u * z) / np.sum(u)))
 
 
 def jensen_gap_mmhg(elevation_m: Any, weights: Any) -> float:
@@ -1198,6 +1204,16 @@ def cluster_capped_subsample(ids: Any, clusters: Any, per_cluster_cap: int,
     return np.sort(np.concatenate(keep)) if keep else np.array([], dtype=int), counts
 
 
+def _canonical_years(values: Any, what: str) -> np.ndarray:
+    """Survey years as canonical integer strings (``2024``, ``2024.0``, ``' 2024 '`` -> ``'2024'``).
+
+    Missing values (``None``, ``NaN``, blanks) and non-integers raise ``ValueError``.
+    """
+    codes = integer_codes(pd.Series(np.asarray(values, dtype=object).reshape(-1)), what)
+    _check(not bool(codes.isna().any()), f'{what}: missing survey years')
+    return codes.to_numpy(dtype=object)
+
+
 def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: Any, seed: int = NULL_SEED, *,
                                    exposure_units: Any = None, unit_years: Any = None) -> tuple[np.ndarray, np.ndarray]:
     """Falsification null: permute cluster exposures across the clusters of each stratum.
@@ -1218,7 +1234,9 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
     2023 exposure. A PSU whose signature is unique in its stratum keeps its own exposures.
     Years come from ``unit_years`` (aligned with the rows) or, by default, from unit labels
     of the form ``'<year>:<psu>'`` as :func:`load_peru_endes_frame` writes them; any other
-    label without ``unit_years`` raises ``ValueError``.
+    label without ``unit_years`` raises ``ValueError``. Years are parsed as integers
+    (:func:`_canonical_years`: ``2024``, ``2024.0`` and ``'2024'`` are one year); a missing,
+    ``NaN`` or non-integer year raises ``ValueError`` rather than becoming a year ``'nan'``.
     """
     moved = np.asarray(moved, dtype=bool)
     if exposure_units is None:
@@ -1233,15 +1251,17 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
     table = cluster_table(a, exposure_units, strata, psus=clusters)
     _check(moved.shape == table.inverse.shape, 'moved is misaligned')
     if unit_years is None:
-        years = []
+        prefixes = []
         for unit, psu in zip(table.labels.tolist(), table.psus.tolist()):
             unit, psu = str(unit), str(psu)
             _check(unit.endswith(':' + psu) and len(unit) > len(psu) + 1,
                    f'exposure unit {unit!r} is not "<year>:<psu>" for PSU {psu!r}; pass unit_years')
-            years.append(unit[:-len(psu) - 1])
+            prefixes.append(unit[:-len(psu) - 1])
+        years = _canonical_years(prefixes, 'exposure-unit year prefixes').tolist()
     else:
-        unit_years = np.asarray(unit_years).astype(str)
-        _check(unit_years.shape == table.inverse.shape, 'unit_years are misaligned')
+        raw_years = np.asarray(unit_years, dtype=object).reshape(-1)
+        _check(raw_years.shape == table.inverse.shape, 'unit_years are misaligned')
+        unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
         _, first = np.unique(np.asarray(exposure_units), return_index=True)
         _check(bool((unit_years == unit_years[first][table.inverse]).all()), 'unit_years vary within an exposure unit')
         years = unit_years[first].tolist()
@@ -1490,11 +1510,13 @@ def anchor_weights(scheme: str, clusters: Any, *, survey_weights: Any = None,
 
 
 def _normalised(weights: Any, n: int) -> np.ndarray:
+    """Weights over their total, divided by their maximum first so the sum never overflows (``1e308``, ``2^1023``)."""
     w = np.asarray(weights, dtype=np.float64)
     _check(w.shape == (n,), 'weights are misaligned')
     _check(bool(np.isfinite(w).all() and (w >= 0).all()), 'weights must be finite and nonnegative')
-    _check(float(w.sum()) > 0, 'weights sum to zero')
-    return w / w.sum()
+    _check(bool((w > 0).any()), 'weights sum to zero')
+    unit = w / float(w.max())                       # in [0, 1]
+    return unit / float(unit.sum())
 
 
 def one_step_influence(y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.ndarray,
@@ -1512,16 +1534,19 @@ def hajek_influence(y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.n
 
     With ``e = y - mu_a`` and ``c = sum w r e / sum w r`` the linearisation is
     ``w [(p - p_bar) + (r / r_bar)(e - c) - (e - e_bar)]``; the second term carries
-    the estimation of the ratio mean.
+    the estimation of the ratio mean. The row score is formed as the single product
+    ``phi = p + ((r - r_bar) / r_bar)(e - c)`` (mean ``psi``), never as ``(r / r_bar)(e - c) - e``
+    with ``c`` re-added, so a constant ratio (``r_bar`` is then that constant) leaves exactly
+    the plug-in and no cancellation residue.
     """
     w = _normalised(weights, len(y))
     plugin, e = mu_d - mu_a, y - mu_a
-    r_bar = float(np.sum(w * r_a))
+    r_bar = float(r_a[0]) if bool((r_a == r_a[0]).all()) else float(np.sum(w * r_a))
     _check(r_bar > 0, 'the weighted ratio mean must be positive')
     c = float(np.sum(w * r_a * e)) / r_bar
-    psi = float(np.sum(w * plugin)) + c - float(np.sum(w * e))
-    phi = plugin + (r_a / r_bar) * (e - c) - e
-    return psi, w * (phi - float(np.sum(w * phi)))
+    phi = plugin + ((r_a - r_bar) / r_bar) * (e - c)
+    psi = float(np.sum(w * phi))
+    return psi, w * (phi - psi)
 
 
 def cluster_influence(u: Any, clusters: Any, top: int = 5, *, allow_zero: bool = False) -> dict:

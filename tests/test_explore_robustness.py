@@ -918,3 +918,29 @@ def test_dml_bounds_require_a_genuine_boolean_gate_verdict():
     ok = rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_d'], estimate_per_mmhg=0.1, delivered_shift=1.0,
                                    ratio_gate_passed=np.bool_(True))
     assert ok['ratio_gate_passed'] is True
+
+
+# ---------------------------------------------------------------------------
+# fresh deep review-gate round 1 regressions (astra)
+# ---------------------------------------------------------------------------
+
+def test_dml_bounds_and_the_ratio_gate_read_the_same_exact_nu2_orth_on_raw_weights():
+    """astra: the bounds rechecked nu2_orth on the rounded normalised q (-4.2e-17, RV withheld) while the gate, on the
+    raw weights [1, 5, 8], had the exact +5 * 2^-56 / 14."""
+    w = np.array([1., 5., 8.])
+    r = np.array([13 / 8, 7 / 8, 1.])
+    d = np.array([389 / 64, np.nextafter(1 / 32, 1.), 1.])
+    exact = 5 * 2.0 ** -56 / 14
+    gate = ws.evaluate_ratio_gate(r, d, [100., 101., 102.], [101., 101., 102.], weights=w, platt_slopes=[1.])
+    bounds = rb.compute_dml_ovb_bounds([1., 2., 4.], [0., 1., 2.], r, d, estimate_per_mmhg=0.1, delivered_shift=1.0,
+                                       weights=w, ratio_gate_passed=True)
+    assert gate['nu2_orth'] == bounds['nu2_orth'] == exact and gate['checks']['nu2_orth_positive']
+    assert bounds['dml_rv_q1_orth'] is not None and bounds['dml_rv_q1_orth'] > 0 and bounds['withheld_reasons'] == []
+    # The targeted estimators' Riesz reports read the same raw weights.
+    wi = rb.weighted_intercept_tmle([1., 2., 4.], [0., 1., 2.], [0.5, 1.5, 2.5], r, delivered_shift=1.0, weights=w,
+                                    likelihood='identity', r_d=d)
+    cv = rb.cv_tmle_confirmation([1., 2., 4.], [0., 1., 2.], [0.5, 1.5, 2.5], r, d, delivered_shift=1.0, weights=w)
+    assert wi['nu2_orth'] == cv['nu2_orth'] == exact
+    huge = rb.compute_dml_ovb_bounds([1., 2., 4.], [0., 1., 2.], r, d, estimate_per_mmhg=0.1, delivered_shift=1.0,
+                                     weights=w * 2.0 ** 1019, ratio_gate_passed=True)   # sum would overflow 1e308
+    assert huge['nu2_orth'] == exact and huge['sigma2'] == pytest.approx(bounds['sigma2'], rel=1e-15)

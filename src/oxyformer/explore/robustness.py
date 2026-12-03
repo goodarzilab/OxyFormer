@@ -59,7 +59,7 @@ def _vector(values: Any, name: str, n: int | None = None) -> np.ndarray:
 
 def _raw_weights(weights: Any, n: int) -> np.ndarray:
     w = np.ones(n) if weights is None else _vector(weights, 'weights', n)
-    require(bool((w >= 0).all()) and float(w.sum()) > 0, 'weights must be nonnegative with a positive sum')
+    require(bool((w >= 0).all() and (w > 0).any()), 'weights must be nonnegative with a positive sum')
     return w
 
 
@@ -226,7 +226,8 @@ def cv_tmle_confirmation(
         u = (centred - beta * q * (s - s_bar)) / s_bar
         se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
-    return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True, **riesz_diagnostics(r_a, r_d, q),
+    return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True,
+                **riesz_diagnostics(r_a, r_d, _raw_weights(weights, n)),
                 linearisation_factor=kappa_r if np.isfinite(kappa_r) else None,
                 linearisation_boundary=fluct.status == 'boundary', inference_withheld_reason=withheld,
                 likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
@@ -339,7 +340,7 @@ def weighted_intercept_tmle(
         u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
         se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
-    riesz = riesz_diagnostics(r_a, _vector(r_d, 'r_d', n), q) if r_d is not None else {}
+    riesz = riesz_diagnostics(r_a, _vector(r_d, 'r_d', n), _raw_weights(weights, n)) if r_d is not None else {}
     return dict(estimator=f'weighted_intercept_{likelihood}_tmle', diagnostic_only=False,
                 reference='Diaz, Williams, Hoffman & Schenck (2023, JASA) / lmtp', **riesz,
                 likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value), psi_one_step=psi_one,
@@ -615,7 +616,9 @@ def compute_dml_ovb_bounds(
     q = normalized_weights(_raw_weights(weights, n), n)
     e = y - mu_a
     sigma2 = float(q @ e ** 2)
-    riesz = riesz_diagnostics(r_a, r_d, q)
+    # Raw weights, as evaluate_ratio_gate passes them: the exact nu2_orth recheck then reads the same rationals
+    # (not the rounded normalised q), so the gate and these bounds agree bit for bit.
+    riesz = riesz_diagnostics(r_a, r_d, _raw_weights(weights, n))
     nu2_plug, nu2_orth = riesz['nu2_plug'], riesz['nu2_orth']
     if not isinstance(ratio_gate_passed, (bool, np.bool_)):    # 'False' or 0 is never coerced to a verdict
         raise TypeError('ratio_gate_passed must be a bool')
