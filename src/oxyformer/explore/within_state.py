@@ -1456,15 +1456,16 @@ def _ratio_gates(fits: CrossFitResult, names: Sequence[str], a_t: np.ndarray, a_
 
 def min_training_target_counties(splits: Sequence[tuple[np.ndarray, np.ndarray]], counties: np.ndarray,
                                  target: np.ndarray) -> int:
-    """The fewest distinct target counties any fold trains on (the origin classifier's inner-fold groups)."""
+    """The fewest distinct target counties any active fold (evaluating >=1 target) trains on."""
     counties, target = np.asarray(counties), np.asarray(target, dtype=bool)
-    return min(len(np.unique(counties[tr[target[tr]]])) for tr, _ in splits)
+    counts = [len(np.unique(counties[tr[target[tr]]])) for tr, ev in splits if np.any(target[ev])]
+    return min(counts) if counts else 0
 
 
 def _null_folds_feasible(splits: Sequence[tuple[np.ndarray, np.ndarray]], counties: np.ndarray,
                          target: np.ndarray, required: int, ids: np.ndarray | None,
                          g_learners: Sequence[Any]) -> bool:
-    """Every fold trains on ``required`` target counties, also after each capped g's deterministic cap.
+    """Every active fold (evaluating >=1 target) trains on ``required`` target counties, also after each capped g's cap.
 
     A g with ``original_cap`` keeps ``deterministic_subsample_idx(ids, cap, f'{salt}-{seed + 10 fold}')``
     of a fold's training targets (as :func:`fit_cross_fitted_within_state` and the anchors' g fits
@@ -1476,7 +1477,9 @@ def _null_folds_feasible(splits: Sequence[tuple[np.ndarray, np.ndarray]], counti
         cap = getattr(g, 'original_cap', None)
         if cap is None or ids is None:
             continue
-        for fold, (tr, _) in enumerate(splits):
+        for fold, (tr, ev) in enumerate(splits):
+            if not np.any(target[ev]):
+                continue
             tr_t = tr[target[tr]]
             keep = deterministic_subsample_idx(ids[tr_t], cap=int(cap), salt=f'{g.salt}-{g.seed + 10 * fold}')
             if len(np.unique(counties[tr_t][keep])) < int(g.inner_splits):
@@ -1626,12 +1629,16 @@ def run_within_state(
         primary_observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
         q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}
         same = next((key for key in unpermuted if q_of.get(key[0]) is nq[0] and g_of.get(key[1]) is ng[0]), None)
-        if same is not None:                      # identical estimator objects: its unpermuted value is known
+        # Always determine the draws' fold recipe on the unpermuted exposures first.
+        splits_0, _ = null_draw_folds(data.counties, data.states, data.a, n_splits, target, required, splits,
+                                      ids=data.ids, g_learners=ng)
+        same_splits = len(splits_0) == len(splits) and all(
+            np.array_equal(tr0, tr1) and np.array_equal(ev0, ev1)
+            for (tr0, ev0), (tr1, ev1) in zip(splits_0, splits)
+        )
+        if same is not None and same_splits:      # identical estimator objects AND identical folds
             null_observed, source = unpermuted[same][1], f'combo:{unpermuted[same][0]}'
         else:                                     # the null estimator itself on the unpermuted data
-            # The draws' fold recipe on the unpermuted exposures (the observed folds unless they starve null g).
-            splits_0, _ = null_draw_folds(data.counties, data.states, data.a, n_splits, target, required, splits,
-                                          ids=data.ids, g_learners=ng)
             fit_0 = fit_cross_fitted_within_state(data, splits_0, delta=delta, q_learners=nq[:1], g_learners=ng[:1],
                                                   all_states=all_states, log=log)
             null_observed = score_within_state_estimate(

@@ -477,7 +477,10 @@ def _numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors='coerce')
 
 
-MISSING_TEXT = frozenset({'nan', 'none', 'na', 'n/a', '<na>', 'null'})   # CSV spellings of a missing cell
+MISSING_TEXT = frozenset({
+    'nan', '-nan', 'none', 'na', 'n/a', '#n/a', '#n/a n/a', '#na',
+    '<na>', 'null', '-1.#ind', '-1.#qnan', '1.#ind', '1.#qnan',
+})   # standard pandas/CSV spellings of a missing cell
 
 
 def _missing_text(text: pd.Series) -> np.ndarray:
