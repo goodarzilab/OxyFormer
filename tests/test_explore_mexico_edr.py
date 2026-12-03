@@ -567,3 +567,47 @@ def test_ill_defined_share_counts_r00_r99_deaths():
     assert row['deaths_r00_r99'] == 2 and row['deaths_all_cause'] == 4 and row['ill_defined_share'] == 0.5
     assert row['deaths_copd'] == 1 and row['deaths_clrd'] == 1
     assert audit['n_deaths_r00_r99'] == 2 and audit['national_ill_defined_share'] == 0.5
+
+
+def test_conapo_window_with_one_blank_annual_cell_is_incomplete(tmp_path):
+    """Review counterexample (terra): sum(min_count=1) silently summed 4 of 5 years for a blank cell."""
+    rows = [CONAPO_HEADER]
+    for clave in (1001, 1002):
+        for year in range(2015, 2020):
+            for sex in ('HOMBRES', 'MUJERES'):
+                ages = [100.0 + k for k in range(18)]
+                if clave == 1002 and year == 2017 and sex == 'MUJERES':
+                    ages[4] = None                                     # one blank cell in one year
+                rows.append([clave, 1, 'E', 'M', sex, year, *ages, 1.0])
+    path = tmp_path / 'blank.zip'
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx', _xlsx_bytes(rows))
+    den = mx.load_conapo_annual_denominators(path, years=(2015, 2019)).set_index('muni_id')
+    assert den.loc['01001', 'complete'] and den.loc['01001', 'P_20A24_F'] == pytest.approx(5 * 104.0)
+    assert not den.loc['01002', 'complete']
+    assert den.loc['01002', [f'{b}{s}' for b in mx.AGE_BINS for s in ('', '_M', '_F')]].isna().all()
+
+
+@pytest.mark.parametrize('key', [1001.0, '1001.0', 1001, '01001', ' 1001 '])
+def test_attach_co_exposures_normalises_numeric_municipality_keys(key):
+    panel = pd.DataFrame({'muni_id': ['01001', '02001']})
+    co = pd.DataFrame({'muni_id': pd.Series([key], dtype=object if isinstance(key, str) else None),
+                       'temp_c': [20.0]})
+    joined = mx.attach_co_exposures(panel, co).set_index('muni_id')
+    assert joined.loc['01001', 'temp_c'] == 20.0 and np.isnan(joined.loc['02001', 'temp_c'])
+    with pytest.raises(ValueError, match='non-integral'):
+        mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': [1001.5], 'temp_c': [20.0]}))
+    with pytest.raises(ValueError, match='non-integral'):
+        mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': [np.nan], 'temp_c': [20.0]}))
+
+
+def test_ill_defined_share_counts_unknown_age_ill_defined_deaths():
+    """Review counterexample (terra): an R99 death of unspecified age (EDAD 4998) vanished from the share."""
+    edr = pd.DataFrame({'ENT_RESID': 1, 'MUN_RESID': 1, 'ANIO_OCUR': 2016, 'ANIO_REGIS': 2016,
+                        'EDAD': [4050, 4998], 'SEXO': 1, 'CAUSA_DEF': ['I219', 'R99X']})
+    panel, audit = mx.build_municipality_panel(synthetic_iter(), [edr])
+    row = panel.set_index('muni_id').loc['01001']
+    assert row['ill_defined_share'] == 0.5 and row['deaths_all_matched'] == 2
+    assert row['deaths_r00_r99'] == 1 and row['deaths_r00_r99_known_age'] == 0
+    assert row['deaths_all_cause'] == 1                                 # ASMR inputs stay known-age only
+    assert audit['n_deaths_r00_r99_unknown_age'] == 1 and audit['national_ill_defined_share'] == 0.5

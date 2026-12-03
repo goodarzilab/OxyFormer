@@ -255,13 +255,15 @@ def test_birth_covariate_lists_match_approvals_verbatim():
 # loaders
 # ---------------------------------------------------------------------------
 
-def peru_modules(year=2023, hc56='999', hv040_second=None):
+def peru_modules(year=2023, hc56='999', hv040_second=None, ubigeo=True):
     r0 = pd.DataFrame({'﻿HHID': ['1', '2', '3', '4', '5'], 'HV001': ['10', '10', '20', '30', '30'],
                        'HV005': ['1000000', '2000000', '1500000', '1000000', '500000'],
                        'HV024': ['1', '1', '2', '2', '2'],
                        'HV040': ['100', '100' if hv040_second is None else hv040_second, '2500', '3800', '3800'],
                        'HV009': ['4', '5', '6', '3', '2'], 'HV014': ['1', '2', '1', '0', '1'],
                        'HV025': ['1', '1', '2', '2', '2']})
+    if ubigeo:
+        r0['UBIGEO'] = ['150101', '150101', '080101', '080102', '080102']
     r23 = pd.DataFrame({'HHID': ['1', '2', '3', '4', '5'], 'HV270': ['1', '2', '3', '4', '5'],
                         'HV271': ['-100', '0', '100', '200', '300']})
     r6 = pd.DataFrame({'HHID': [' 1', '1', '2', '3', '4', '5', '5'], 'HC0': ['1', '2', '1', '1', '1', '1', '2'],
@@ -281,9 +283,11 @@ def test_peru_loader_reads_raw_hc53_only_and_ignores_adjusted_columns():
     np.testing.assert_allclose(frame.y, [11.0, 12.5, 14.0, 11.8])
     np.testing.assert_allclose(frame.a, an.elevation_m_to_pio2_deficit_mmhg([100, 100, 2500, 3800]))
     np.testing.assert_allclose(frame.survey_weights, [1.0, 2.0, 1.5, 0.5])
-    assert list(frame.clusters) == ['01:10', '01:10', '02:20', '02:30']          # persistent PSU, no year prefix
-    assert list(frame.exposure_units) == ['2023:01:10', '2023:01:10', '2023:02:20', '2023:02:30']
-    assert frame.audit['panel_key'] == 'HV024+HV001'                             # this RECH0 has no UBIGEO
+    # Persistent physical PSU HV024:UBIGEO:HV001, no year prefix; the year cell is the exposure unit.
+    assert list(frame.clusters) == ['01:150101:10', '01:150101:10', '02:080101:20', '02:080102:30']
+    assert list(frame.exposure_units) == ['2023:01:150101:10', '2023:01:150101:10', '2023:02:080101:20',
+                                          '2023:02:080102:30']
+    assert frame.audit['panel_key'] == 'HV024+UBIGEO+HV001'
     assert list(frame.strata) == ['01', '01', '02', '02']
     assert frame.outcome == 'hb_g_dl' and frame.outcome_kind == 'continuous'
     assert not set(frame.feature_names) & an.PERU_FORBIDDEN_FIELDS
@@ -298,8 +302,8 @@ def test_peru_loader_pools_years_with_distinct_panel_clusters_and_rejects_bad_re
     frame = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024)})
     assert len(frame.ids) == 8 and len(set(frame.ids)) == 8
     # Audit C2: HV001 10 in 2023 and 2024 is one physical PSU; each year keeps its own exposure cell.
-    assert set(frame.clusters.tolist()) == {'01:10', '02:20', '02:30'}
-    assert {'2023:01:10', '2024:01:10'} <= set(frame.exposure_units.tolist())
+    assert set(frame.clusters.tolist()) == {'01:150101:10', '02:080101:20', '02:080102:30'}
+    assert {'2023:01:150101:10', '2024:01:150101:10'} <= set(frame.exposure_units.tolist())
     assert frame.audit['n_clusters'] == 3 and frame.audit['n_exposure_units'] == 6
     assert frame.audit['n_cross_year_psus'] == 3 and frame.audit['n_cross_year_psus_exposure_changed'] == 0
     with pytest.raises(ValueError, match='forbidden'):
@@ -1110,7 +1114,7 @@ def test_peru_two_spellings_of_one_household_keep_both_children():
     r6.loc[1, ['HHID', 'HC1']] = ['0001', '20']                  # second child of household 1, now eligible
     frame = an.load_peru_endes_frame({2023: modules})
     assert list(frame.ids) == ['2023:1:1', '2023:1:2', '2023:2:1', '2023:3:1', '2023:5:2']
-    assert list(frame.clusters[:2]) == ['01:10', '01:10']
+    assert list(frame.clusters[:2]) == ['01:150101:10', '01:150101:10']
     np.testing.assert_allclose(frame.y[:2], [11.0, 12.0])
     np.testing.assert_allclose(frame.survey_weights[:2], [1.0, 1.0])
 
@@ -1983,3 +1987,90 @@ def test_run_anchor_with_panel_exposure_units_folds_and_permutes_physical_psus(m
         assert len({fold_of[i] for i in target_ids[target_psus == p]}) == 1
     res = run['results']['equal_cluster'][an.ANCHOR_PRIMARY_LABEL]
     assert res['n_clusters'] == run['n_clusters']                         # cluster SEs aggregate physical PSUs
+
+
+
+# ---------------------------------------------------------------------------
+# review-gate round 1 regressions (terra): physical-PSU weights, year-aligned nulls, UBIGEO
+# ---------------------------------------------------------------------------
+
+def test_pooled_peru_years_require_ubigeo_and_a_single_year_may_fall_back():
+    single = an.load_peru_endes_frame({2023: peru_modules(ubigeo=False)})
+    assert single.audit['panel_key'] == 'HV024+HV001'
+    assert list(single.clusters) == ['01:10', '01:10', '02:20', '02:30']
+    with pytest.raises(ValueError, match=r'UBIGEO in every RECH0 module.*\[2024\]'):
+        an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024, ubigeo=False)})
+    with pytest.raises(ValueError, match=r'missing in \[2023, 2024\]'):
+        an.load_peru_endes_frame({2023: peru_modules(2023, ubigeo=False), 2024: peru_modules(2024, ubigeo=False)})
+    # Two different sites sharing HV001 10 across years stay two PSUs once UBIGEO tells them apart.
+    moved_site = peru_modules(2024)
+    moved_site['RECH0'].loc[moved_site['RECH0']['HV001'] == '10', 'UBIGEO'] = '150102'
+    frame = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: moved_site})
+    assert {'01:150101:10', '01:150102:10'} <= set(frame.clusters.tolist())
+
+
+def test_year_aligned_psu_permutation_never_gives_a_2024_only_site_a_2023_exposure():
+    # Stratum S: A and C seen in 2024 only, B and D in 2023 and 2024; every cell has a distinct exposure.
+    units = np.asarray(['2024:A', '2024:C', '2023:B', '2024:B', '2023:D', '2024:D'])
+    psus = np.asarray(['A', 'C', 'B', 'B', 'D', 'D'])
+    a = np.asarray([1.0, 2.0, 30.0, 3.0, 40.0, 4.0])          # 2023 cells are 30 / 40, 2024 cells 1-4
+    strata = np.full(6, 'S')
+    seen_a, seen_b23 = set(), set()
+    for seed in range(40):
+        a_null, _ = an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=seed,
+                                                      exposure_units=units)
+        seen_a.add(a_null[0])
+        seen_b23.add(a_null[2])
+        assert a_null[0] in (1.0, 2.0) and a_null[1] in (1.0, 2.0)          # 2024-only <- 2024-only, same year
+        assert a_null[2] in (30.0, 40.0) and a_null[4] in (30.0, 40.0)      # 2023 cells only ever get 2023 cells
+        donor_of_b = {30.0: 3.0, 40.0: 4.0}[a_null[2]]
+        assert a_null[3] == donor_of_b                                        # B's two years from one donor site
+        assert sorted(a_null) == sorted(a)
+    assert seen_a == {1.0, 2.0} and seen_b23 == {30.0, 40.0}               # the null does permute
+    years = np.asarray([u.split(':')[0] for u in units])
+    explicit, _ = an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                                    exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']),
+                                                    unit_years=years)
+    assert explicit[0] in (1.0, 2.0) and explicit[2] in (30.0, 40.0)
+    with pytest.raises(ValueError, match='pass unit_years'):
+        an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                          exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']))
+    with pytest.raises(ValueError, match='two exposure units in year'):
+        an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                          exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']),
+                                          unit_years=np.full(6, '2024'))
+
+
+def test_default_equal_cluster_weights_count_each_physical_psu_once():
+    rng = np.random.default_rng(8)
+    ids, units, psus, strata, a = [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            years = (2023, 2024) if p % 3 else (2024,)                  # a third of the sites are single-year
+            for year in years:
+                for r in range(3):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(base)
+    a, units, psus, strata = (np.asarray(v) for v in (a, units, psus, strata))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    data = an.AnchorInputs(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                           target=support.supported, moved=support.moved, exposure_units=units)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')])
+    t = data.target
+    w_psu = an.anchor_weights('equal_cluster', psus[t])
+    mass = pd.Series(w_psu).groupby(psus[t]).sum()
+    np.testing.assert_allclose(mass.to_numpy(), 1.0)                  # 1 per site, sampled in 1 year or 2
+    moved_t = data.moved[t]
+    res = run['results']['equal_cluster'][an.ANCHOR_PRIMARY_LABEL]
+    assert res['delivered_shift_mmhg'] == pytest.approx(2.0 * float(w_psu @ moved_t) / w_psu.sum())
+    w_cell = an.anchor_weights('equal_cluster', units[t])               # the PSU-year weighting it replaces
+    assert not np.allclose(w_psu / w_psu.sum(), w_cell / w_cell.sum())  # two-year sites no longer count twice
+    gate = run['ratio_gates']['equal_cluster']['A7-g']
+    assert gate['weighted_mean_r_a'] == pytest.approx(float(w_psu @ run['r_a']['equal_cluster']['A7-g']) / w_psu.sum())

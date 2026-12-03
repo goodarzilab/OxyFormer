@@ -190,12 +190,22 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     and the targeted shifted means are ``mu_d* = link^{-1}(link(mu_d) + eps)``. The shifted
     ratio ``r_d`` is never evaluated, so no clever covariate is extrapolated off support,
     and the logistic update stays inside ``(0, 1)``. The value is ``sum q (mu_d* - Y)``
-    (the same contrast as :func:`fit_fluctuation`); the score equation makes the
-    residual-corrected scores average to it.
+    (the same contrast as :func:`fit_fluctuation`).
+
+    ``scores`` / ``influence`` are the exact linearisation of this estimator with the
+    nuisances held fixed (implicit differentiation of the score equation):
+    ``phi = (mu_d* - Y) + kappa_w r_a (Y - mu_a*)`` with
+    ``kappa_w = sum q mu_d*' / sum q r_a mu_a*'`` (``mu' = 1`` for identity, ``mu (1 - mu)``
+    for logistic), and ``influence = q (phi - value)``. Under the identity link
+    ``kappa_w = 1 / sum q r_a``, which is the Hajek influence
+    ``(mu_d - mu_a) + (r_a / r_bar)(Y - mu_a - eps) - (Y - mu_a)`` (centred); for a
+    calibrated ratio ``kappa_w -> 1`` and ``phi`` is the efficient influence function.
 
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
     ``[clip, 1 - clip]`` before ``logit``. The root of the strictly decreasing score is
-    found by Newton from ``eps = 0`` with a Brent fallback on a doubling bracket. When every
+    found by Newton from ``eps = 0``, accepted only when the score residual meets
+    ``0.01 * tolerance * max(1, sum q r_a |Y|, sum q r_a |mu_a*|)`` (the final guard's scale);
+    otherwise (or with ``max_newton=0``) Brent solves it on a doubling bracket. When every
     positive-mass outcome is 0 (or 1) the optimum is ``eps = -inf`` (``+inf``), reported as
     ``status='boundary'`` without a fabricated finite value. ``likelihood='identity'`` has
     the closed form ``eps = sum q r_a (Y - mu_a) / sum q r_a``, which makes the value
@@ -227,6 +237,12 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     def moment(eps):
         return float(h[active] @ (y[active] - update(mu[active], eps)))
 
+    def guard(eps):
+        """The final acceptance quantities: score residual ``sum q r (Y - mu_a*)`` and its scale."""
+        factual = update(mu, eps)
+        return (float(q @ (r * (y - factual))),
+                max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual)))))
+
     if not active.any():
         epsilon, status = 0.0, "flat"
     elif likelihood == "identity":
@@ -237,18 +253,22 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         epsilon, status = np.inf, "boundary"
     else:
         epsilon, converged = 0.0, False
-        size = max(1.0, float(h[active].sum()))
-        for iterations in range(1, max_newton + 1):
-            p = update(mu[active], epsilon)
-            g = float(h[active] @ (y[active] - p))
-            if abs(g) <= 0.01 * tolerance * size:
+        iterations = 0                             # max_newton=0 skips Newton and goes straight to Brent
+        for step_number in range(1, int(max_newton) + 1):
+            iterations = step_number
+            residual_now, size_now = guard(epsilon)
+            if abs(residual_now) <= 0.01 * tolerance * size_now:
                 converged = True
                 break
+            p = update(mu[active], epsilon)
             slope = float(h[active] @ (p * (1.0 - p)))
-            step = g / slope if slope > 0 else 0.0
+            step = residual_now / slope if slope > 0 else 0.0
             if not np.isfinite(step) or step == 0.0 or abs(step) > 50.0:
                 break
             epsilon += step
+        if converged:
+            residual_now, size_now = guard(epsilon)
+            converged = abs(residual_now) <= tolerance * size_now
         if not converged:
             lo, hi = -1.0, 1.0
             for _ in range(1024):
@@ -268,7 +288,14 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     require(bool(np.isfinite(factual).all() & np.isfinite(shifted).all()), "nonfinite targeted predictions")
     correction = r * (y - factual)
     value = float(q @ (shifted - y))
-    scores = shifted - y + correction
+    if likelihood == "identity":
+        d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
+    else:
+        d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
+    denominator = float(q @ (r * d_factual))
+    # dvalue/deps over deps/dP: the exact linearisation; at a boundary optimum every active correction is 0.
+    kappa_w = float(q @ d_shifted) / denominator if denominator > 0 else 1.0
+    scores = shifted - y + kappa_w * correction
     influence = q * (scores - value)
     residual = float(q @ correction)
     size = max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual))))

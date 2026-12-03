@@ -546,8 +546,9 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
     present in RECH6 are never touched.
 
     Clusters are persistent physical PSUs (audit C2): ``HV024:UBIGEO:HV001``, the
-    rotating-panel key of ``endes.py`` ``panel_cluster_id`` (``HV024:HV001`` when a RECH0
-    module lacks ``UBIGEO``; ``audit['panel_key']`` records which). A site sampled in 2023
+    rotating-panel key of ``endes.py`` ``panel_cluster_id``. Pooling several years requires
+    ``UBIGEO`` in every RECH0 module (``ValueError`` otherwise); a single year without it falls
+    back to ``HV024:HV001`` (``audit['panel_key']`` records which). A site sampled in 2023
     and 2024 is one cluster, so it can never be split across outer folds, inner calibration
     folds, comparator counts, cluster SEs or the permutation null. Each year keeps its own
     rows and its own altitude in ``exposure_units`` (``YEAR:PSU``).
@@ -562,9 +563,14 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
     for year in sorted(modules_by_year):
         _check({'RECH0', 'RECH23', 'RECH6'} <= set(modules_by_year[year]),
                f'peru_endes {year}: RECH0, RECH23 and RECH6 required')
-    # One key for every year, so a panel site can never get two spellings: UBIGEO only when all years carry it.
-    has_ubigeo = all(spec.municipality_field in _clean_columns(modules_by_year[year]['RECH0'].head(0)).columns
-                     for year in modules_by_year)
+    # One key for every year, so a panel site can never get two spellings. Pooled years need UBIGEO in every
+    # RECH0: without it two distinct sites sharing an HV001 number across years would collapse into one PSU.
+    lacking = sorted(int(year) for year in modules_by_year
+                     if spec.municipality_field not in _clean_columns(modules_by_year[year]['RECH0'].head(0)).columns)
+    _check(len(modules_by_year) == 1 or not lacking,
+           f'peru_endes: pooling survey years needs {spec.municipality_field} in every RECH0 module for the '
+           f'persistent HV024 + UBIGEO + HV001 PSU key; missing in {lacking}')
+    has_ubigeo = not lacking
     panel_key = 'HV024+UBIGEO+HV001' if has_ubigeo else 'HV024+HV001'
     for year in sorted(modules_by_year):
         modules = modules_by_year[year]
@@ -1135,7 +1141,7 @@ def cluster_capped_subsample(ids: Any, clusters: Any, per_cluster_cap: int,
 
 
 def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: Any, seed: int = NULL_SEED, *,
-                                   exposure_units: Any = None) -> tuple[np.ndarray, np.ndarray]:
+                                   exposure_units: Any = None, unit_years: Any = None) -> tuple[np.ndarray, np.ndarray]:
     """Falsification null: permute cluster exposures across the clusters of each stratum.
 
     Exposure is assigned per cluster (PSU altitude, canton or municipality deficit),
@@ -1146,10 +1152,15 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
     the original shift and its true effect is zero given the stratum.
 
     With ``exposure_units`` (year cells of persistent physical PSUs ``clusters``, audit
-    C2) the permutation acts on physical PSUs: each PSU draws one donor PSU of its
-    stratum and its units take the donor's units' exposures slot by slot (units sorted by
-    label, e.g. survey year; a donor with fewer units is reused cyclically), so a site's
-    years move together exactly as the real design assigns them.
+    C2) the permutation acts on physical PSUs, within ``(stratum, year signature)`` where a
+    PSU's signature is the sorted tuple of survey years it was observed in: each PSU draws
+    one donor PSU with the same stratum and signature, and each of its year cells takes the
+    donor's cell *of the same year*. A site's years therefore move together, every stratum
+    and year keeps its multiset of cell exposures, and a 2024-only PSU can never receive a
+    2023 exposure. A PSU whose signature is unique in its stratum keeps its own exposures.
+    Years come from ``unit_years`` (aligned with the rows) or, by default, from unit labels
+    of the form ``'<year>:<psu>'`` as :func:`load_peru_endes_frame` writes them; any other
+    label without ``unit_years`` raises ``ValueError``.
     """
     moved = np.asarray(moved, dtype=bool)
     if exposure_units is None:
@@ -1163,18 +1174,35 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
         return a_cluster[table.inverse], moved.copy()
     table = cluster_table(a, exposure_units, strata, psus=clusters)
     _check(moved.shape == table.inverse.shape, 'moved is misaligned')
-    rng = np.random.default_rng(seed)
+    if unit_years is None:
+        years = []
+        for unit, psu in zip(table.labels.tolist(), table.psus.tolist()):
+            unit, psu = str(unit), str(psu)
+            _check(unit.endswith(':' + psu) and len(unit) > len(psu) + 1,
+                   f'exposure unit {unit!r} is not "<year>:<psu>" for PSU {psu!r}; pass unit_years')
+            years.append(unit[:-len(psu) - 1])
+    else:
+        unit_years = np.asarray(unit_years).astype(str)
+        _check(unit_years.shape == table.inverse.shape, 'unit_years are misaligned')
+        _, first = np.unique(np.asarray(exposure_units), return_index=True)
+        _check(bool((unit_years == unit_years[first][table.inverse]).all()), 'unit_years vary within an exposure unit')
+        years = unit_years[first].tolist()
     psu_labels, unit_psu = np.unique(table.psus, return_inverse=True)
-    unit_psu = unit_psu.reshape(-1)
-    units_of = [np.flatnonzero(unit_psu == p) for p in range(len(psu_labels))]   # sorted by unit label
-    psu_stratum = np.asarray([table.strata[u[0]] for u in units_of])
+    cells: list[dict[str, int]] = [{} for _ in psu_labels]          # PSU -> {year: exposure-unit position}
+    for unit, (p, year) in enumerate(zip(unit_psu.reshape(-1).tolist(), years)):
+        _check(year not in cells[p], f'physical PSU {psu_labels[p]!r} has two exposure units in year {year!r}')
+        cells[p][year] = unit
+    groups: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    for p, by_year in enumerate(cells):
+        stratum = str(table.strata[next(iter(by_year.values()))])
+        groups.setdefault((stratum, tuple(sorted(by_year))), []).append(p)
+    rng = np.random.default_rng(seed)
     a_unit = table.a.copy()
-    for stratum in sorted(np.unique(psu_stratum).tolist()):
-        members = np.flatnonzero(psu_stratum == stratum)
+    for key in sorted(groups):
+        members = np.asarray(groups[key])
         for recipient, donor in zip(members, members[rng.permutation(len(members))]):
-            donor_units = units_of[donor]
-            for slot, unit in enumerate(units_of[recipient]):
-                a_unit[unit] = table.a[donor_units[slot % len(donor_units)]]
+            for year, unit in cells[recipient].items():
+                a_unit[unit] = table.a[cells[donor][year]]
     return a_unit[table.inverse], moved.copy()
 
 
@@ -1919,8 +1947,8 @@ def run_anchor(
     """Cross-fit every learner on shared whole-cluster folds; score each (Q, g) under each weight scheme.
 
     ``weight_schemes`` maps a name to target-row weights (default: ``equal_cluster``,
-    one unit of mass per exposure unit, i.e. per cluster or per PSU-year with
-    ``exposure_units``, and unweighted ``equal_unit``). Q is fitted once (``E[Y | A, X]``
+    one unit of mass per cluster, i.e. per *physical* PSU with ``exposure_units`` whether it
+    was sampled in one survey year or two, and unweighted ``equal_unit``). Q is fitted once (``E[Y | A, X]``
     does not depend on the target weights). Each scheme defines its own target law
     ``P_w(A, X)``, so g is cross-fitted per scheme under that scheme's weights
     (:func:`fit_weighted_g_cross_fit`; schemes with identical normalised weights share one
@@ -1953,7 +1981,7 @@ def run_anchor(
     units = None if data.exposure_units is None else np.asarray(data.exposure_units)
     units_t = c_t if units is None else units[target]
     schemes = dict(weight_schemes) if weight_schemes is not None else dict(
-        equal_cluster=anchor_weights('equal_cluster', units_t), equal_unit=anchor_weights('equal_unit', c_t))
+        equal_cluster=anchor_weights('equal_cluster', c_t), equal_unit=anchor_weights('equal_unit', c_t))
     _check(bool(schemes), 'at least one weight scheme is required')
     for name, w in schemes.items():
         _check(np.asarray(w).shape == (n_t,), f'weight scheme {name} must give one weight per target')

@@ -376,9 +376,10 @@ def load_conapo_annual_denominators(zip_path: str | Path, years: tuple[int, int]
     """Exact annual person-years per municipality, sex and age bin summed over ``years`` (inclusive).
 
     One row per ``muni_id`` with ``year_start``, ``year_end``, ``n_years`` and person-years in
-    the ITER-style columns ``{bin}`` (both sexes), ``{bin}_M`` and ``{bin}_F``. A municipality
-    without every year for both sexes is marked ``complete=False`` and its person-years are
-    ``NaN`` (no rate is ever formed on a partial window). Pass the result (or a list, one per
+    the ITER-style columns ``{bin}`` (both sexes), ``{bin}_M`` and ``{bin}_F``. Every sex x age-bin
+    sum needs all ``n_years`` annual values (``min_count=n_years``): a municipality missing a
+    year, a sex or a single annual age-bin cell is marked ``complete=False`` and all its
+    person-years are ``NaN`` (no rate is ever formed on a partial window). Pass the result (or a list, one per
     occurrence window) to :func:`build_municipality_panel` as ``denominators_df``.
     """
     y0, y1 = int(years[0]), int(years[1])
@@ -389,7 +390,7 @@ def load_conapo_annual_denominators(zip_path: str | Path, years: tuple[int, int]
     parts = {}
     for sex, suffix in (('M', '_M'), ('F', '_F')):
         sub = long[long['sex'] == sex]
-        parts[suffix] = sub.groupby('muni_id')[list(AGE_BINS)].sum(min_count=1)
+        parts[suffix] = sub.groupby('muni_id')[list(AGE_BINS)].sum(min_count=n_years)
         parts[suffix + 'n'] = sub.groupby('muni_id')['year'].nunique()
     munis = sorted(set(parts['_M'].index) | set(parts['_F'].index))
     out = pd.DataFrame({'muni_id': munis})
@@ -413,6 +414,20 @@ def load_conapo_annual_denominators(zip_path: str | Path, years: tuple[int, int]
     return out
 
 
+def _muni_keys(values: Any, what: str) -> pd.Series:
+    """5-digit municipality keys from ints, integral floats or text (``1001``, ``1001.0``, ``'1001.0'``, ``'01001'``).
+
+    A missing, non-integral or out-of-range key raises ``ValueError`` rather than failing to join.
+    """
+    raw = pd.Series(np.asarray(values, dtype=object).reshape(-1))
+    numbers = pd.to_numeric(raw.astype('string').str.strip(), errors='coerce').to_numpy(dtype=np.float64)
+    with np.errstate(invalid='ignore'):
+        bad = ~np.isfinite(numbers) | (numbers != np.round(numbers)) | (numbers < 1) | (numbers > 99999)
+    if bad.any():
+        raise ValueError(f'{what}: missing or non-integral municipality keys {raw[bad].head(3).tolist()}')
+    return pd.Series([f'{int(v):05d}' for v in numbers], dtype=object)
+
+
 def _window_denominators(denominators_df: Any, windows: Mapping[str, tuple[int, int]],
                          muni_ids: Sequence[str]) -> dict[str, dict[str, np.ndarray]]:
     """Per occurrence window, person-year arrays ``{'B', 'M', 'F'}`` aligned with ``muni_ids``."""
@@ -425,7 +440,10 @@ def _window_denominators(denominators_df: Any, windows: Mapping[str, tuple[int, 
         span = {(int(a), int(b)) for a, b in zip(f['year_start'], f['year_end'])}
         if len(span) != 1:
             raise ValueError('each denominators_df frame must cover exactly one window')
-        by_window[span.pop()] = f.drop_duplicates('muni_id').set_index(f['muni_id'].astype(str).str.zfill(5))
+        keys = _muni_keys(f['muni_id'], 'denominators_df')
+        if keys.duplicated().any():
+            raise ValueError('denominators_df repeats a municipality within one window')
+        by_window[span.pop()] = f.set_index(pd.Index(keys.to_numpy(), name='muni_key'))
     out = {}
     for prefix, window in windows.items():
         if tuple(window) not in by_window:
@@ -441,8 +459,10 @@ def _window_denominators(denominators_df: Any, windows: Mapping[str, tuple[int, 
 def attach_co_exposures(panel: pd.DataFrame, co_exposures: pd.DataFrame) -> pd.DataFrame:
     """Left-join municipal co-exposures (any of :data:`CO_EXPOSURE_COVS`) on ``muni_id``.
 
-    Only the named co-exposure columns are taken; a repeated ``muni_id`` or a column that
-    is not a co-exposure raises ``ValueError``. Missing municipalities stay ``NaN``.
+    Only the named co-exposure columns are taken; ``muni_id`` may be an integer, an integral
+    float or text (``1001``, ``1001.0``, ``'1001.0'``, ``'01001'`` all join ``'01001'``). A repeated
+    or non-integral ``muni_id``, or a column that is not a co-exposure, raises ``ValueError``.
+    Missing municipalities stay ``NaN``.
     """
     if 'muni_id' not in co_exposures.columns:
         raise ValueError('co_exposures needs a muni_id column')
@@ -450,7 +470,7 @@ def attach_co_exposures(panel: pd.DataFrame, co_exposures: pd.DataFrame) -> pd.D
     unknown = sorted(set(extra) - set(CO_EXPOSURE_COVS))
     if unknown:
         raise ValueError(f'co_exposures columns {unknown} are not approved co-exposures {CO_EXPOSURE_COVS}')
-    co = co_exposures.assign(muni_id=co_exposures['muni_id'].astype(str).str.zfill(5))
+    co = co_exposures.assign(muni_id=_muni_keys(co_exposures['muni_id'], 'co_exposures').to_numpy())
     if co['muni_id'].duplicated().any():
         raise ValueError('co_exposures repeats a municipality')
     validate_mexico_spec('asmr_all_cause', extra)
@@ -549,9 +569,13 @@ def build_municipality_panel(
     occurrence window, or a list of them) gives exact CONAPO annual person-years per sex x
     age bin; each ``asmr*`` rate is then ``deaths / person-years`` and the ITER-based main
     window is kept as the ``asmriter_*`` sensitivity. Without it (``None``) the rates use
-    the fixed 2020 ITER population times the window length, as before. ``r00_r99`` counts
-    the ill-defined deaths and ``ill_defined_share = deaths_r00_r99 / deaths_all_cause``
-    (``NaN`` without deaths) is the municipal cause-coding diagnostic.
+    the fixed 2020 ITER population times the window length, as before.
+
+    Cause-coding diagnostic. ``deaths_all_matched`` counts every matched death of the main
+    window and ``deaths_r00_r99`` its ``R00-R99`` deaths, *including* deaths of unknown age
+    (an ill-defined certificate often lacks the age too); ``ill_defined_share =
+    deaths_r00_r99 / deaths_all_matched`` (``NaN`` without deaths). Every other ``deaths_*``
+    column, and ``deaths_r00_r99_known_age`` behind ``asmr_r00_r99``, counts known-age deaths.
     """
     y0, y1 = (int(v) for v in occurrence_years)
     if not (y0 <= y1 and int(max_lag) == max_lag and max_lag >= 0):
@@ -621,10 +645,13 @@ def build_municipality_panel(
             outcomes[f'{prefix}{cause}'] = rate
             if prefix == 'asmr_':
                 outcomes[f'deaths_{cause}'] = counts[cause].sum(axis=1)
-    with np.errstate(invalid='ignore', divide='ignore'):
-        total = outcomes['deaths_all_cause'].astype(np.float64)
-        safe_total = np.where(total > 0, total, 1.0)
-        outcomes['ill_defined_share'] = np.where(total > 0, outcomes['deaths_r00_r99'] / safe_total, np.nan)
+    main = matched & (occ >= y0) & (occ <= y1)
+    outcomes['deaths_r00_r99_known_age'] = outcomes['deaths_r00_r99']
+    outcomes['deaths_r00_r99'] = np.bincount(muni_idx[main & masks['r00_r99']], minlength=n)
+    outcomes['deaths_all_matched'] = np.bincount(muni_idx[main], minlength=n)
+    total = outcomes['deaths_all_matched'].astype(np.float64)
+    safe_total = np.where(total > 0, total, 1.0)
+    outcomes['ill_defined_share'] = np.where(total > 0, outcomes['deaths_r00_r99'] / safe_total, np.nan)
     panel = pd.concat([panel, pd.DataFrame(outcomes, index=panel.index)], axis=1)
 
     audit = dict(
@@ -647,8 +674,9 @@ def build_municipality_panel(
         n_munis_without_denominator=(int((~np.isfinite(person_years['asmr_']['B']).all(axis=1)).sum())
                                      if person_years is not None else 0),
         n_deaths_r00_r99=int(panel['deaths_r00_r99'].sum()),
-        national_ill_defined_share=(float(panel['deaths_r00_r99'].sum() / panel['deaths_all_cause'].sum())
-                                    if panel['deaths_all_cause'].sum() > 0 else None))
+        n_deaths_r00_r99_unknown_age=int(panel['deaths_r00_r99'].sum() - panel['deaths_r00_r99_known_age'].sum()),
+        national_ill_defined_share=(float(panel['deaths_r00_r99'].sum() / panel['deaths_all_matched'].sum())
+                                    if panel['deaths_all_matched'].sum() > 0 else None))
     return panel, audit
 
 

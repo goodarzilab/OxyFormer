@@ -228,3 +228,20 @@ def test_interval_calibration_gate_catches_critical_value_tail_explosions():
     assert not ev_wide['gates']['interval_calibration'] and ev_wide['verdict'] == 'FAIL'
     md = sb.format_release_gate_markdown([ok, ev])
     assert 't*SE/(z*SD)' in md and '6.15e+08' in md
+
+
+def test_exact_zero_width_intervals_are_usable_not_failures_or_rejections():
+    """Review counterexample (terra): se == 0 with est == psi_true == 0 counted as a failure and a null rejection."""
+    recs = records(1000, seed=9, crit=ws.Z95)
+    for i in range(5):
+        recs[i] = dict(status='ok', psi_true=0.0, est=0.0, se=dict(state_cr1_t=0.0), crit=dict(state_cr1_t=ws.Z95))
+    ev = sb.evaluate_release_gates(recs, scenario='SB1_null_spatial')
+    assert ev['n_ok'] == 1000 and ev['n_numerical_failure'] == 0
+    usable = [r for r in recs if r['se']['state_cr1_t'] is not None]
+    covered = sum(abs(r['est']) <= r['crit']['state_cr1_t'] * r['se']['state_cr1_t'] for r in usable)
+    rejected = sum(abs(r['est']) > r['crit']['state_cr1_t'] * r['se']['state_cr1_t'] for r in usable)
+    assert ev['coverage'] == covered / 1000 and ev['rejection_rate'] == rejected / 1000
+    assert sb._interval(recs[0], 'state_cr1_t') == (0.0, 0.0, ws.Z95, 0.0)
+    off = dict(recs[0], est=0.1)                                       # zero width but off the truth: misses
+    assert sb._interval(off, 'state_cr1_t') is not None
+    assert sb._interval(dict(recs[0], se=dict(state_cr1_t=-1e-9)), 'state_cr1_t') is None

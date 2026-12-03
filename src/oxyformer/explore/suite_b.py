@@ -171,14 +171,16 @@ def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float,
 
     Every usable repetition must carry an explicit finite ``psi_true``, and t-interval keys
     (``T_INTERVAL_SE_KEYS``) require an explicit finite positive critical value rather than
-    silently falling back to ``Z95``.
+    silently falling back to ``Z95``. A finite ``se == 0`` is a valid zero-width interval (e.g. an
+    exactly linear zero-noise shift under the ratio influence): it covers iff ``est == psi_true``
+    and rejects the null iff ``est != 0``; only a negative or non-finite SE is a failure.
     """
     if rec.get('status') != 'ok':
         return None
     est, se, psi = rec.get('est'), (rec.get('se') or {}).get(se_key), rec.get('psi_true')
     crit_map = rec.get('crit') or {}
     crit = crit_map.get(se_key) if se_key in T_INTERVAL_SE_KEYS else crit_map.get(se_key, Z95)
-    if any(v is None or not np.isfinite(v) for v in (est, se, crit, psi)) or se <= 0 or crit <= 0:
+    if any(v is None or not np.isfinite(v) for v in (est, se, crit, psi)) or se < 0 or crit <= 0:
         return None
     return float(est), float(se), float(crit), float(psi)
 
@@ -189,7 +191,8 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
 
     A record is a numerical failure when its status is not ``'ok'`` or its ``psi_true``,
     estimate, SE or critical value (explicitly required for ``T_INTERVAL_SE_KEYS``, default
-    ``Z95`` otherwise) for ``se_key`` is missing or non-finite. Failures stay
+    ``Z95`` otherwise) for ``se_key`` is missing or non-finite, or its SE is negative (a zero
+    SE is a valid zero-width interval). Failures stay
     in every denominator: coverage is ``covered / n_total`` and null rejections are
     ``(rejected + failures) / n_total``, both bounded by one-sided 95% Clopper-Pearson
     (``rejection_rate`` itself counts usable repetitions only).

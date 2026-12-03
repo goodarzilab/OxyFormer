@@ -449,7 +449,7 @@ def test_dml_ovb_bounds_are_the_exact_riesz_formulas_and_withheld_without_the_ga
     assert worse['nu2_orth'] < 0 and worse['dml_rv_q1_orth'] is None and worse['dml_rv_q1_plug'] is not None
     assert worse['withheld_reasons'] == ['nu2_orth_nonpositive']
     crossing = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_d, estimate_per_mmhg=est, delivered_shift=shift,
-                                         ratio_gate_passed=False, ci95_per_mmhg=[-0.15, 0.01])
+                                         ratio_gate_passed=True, ci95_per_mmhg=[-0.15, 0.01])
     assert crossing['rv_q1_alpha'] == 0.0 and crossing['rv_q1_alpha_case'] == 'interval_crosses_zero'
     area = rb.compute_dml_ovb_bounds(y[:60], mu_a[:60], r_a[:60], r_d[:60], estimate_per_mmhg=est,
                                      delivered_shift=shift, clusters=[f'm{i}' for i in range(60)],
@@ -746,3 +746,36 @@ def test_run_anchor_attaches_cv_tmle_loo_stratum_and_bounds(binary):
             assert bounds['cluster'] is not None and 0.0 <= bounds['cluster']['sigma2_between_share'] <= 1.0
     payload = an.anchor_payload('t', 'y', 'u', run)
     json.dumps(payload['results'], allow_nan=False)
+
+
+def test_dml_rv_alpha_is_withheld_not_zero_when_the_gate_fails_or_nu2_orth_is_nonpositive():
+    """Review counterexample (terra): a failed gate with a zero-crossing CI emitted rv_q1_alpha = 0.0."""
+    v = nuisances(seed=31)
+    kw = dict(estimate_per_mmhg=-0.05, delivered_shift=1.5, ci95_per_mmhg=[-0.2, 0.1])
+    failed = rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_d'], ratio_gate_passed=False, **kw)
+    assert failed['rv_q1_alpha'] is None and failed['rv_q1_alpha_case'] == 'withheld'
+    assert failed['dml_rv_q1_orth'] is None and failed['dml_rv_q1_plug'] is None
+    flat = rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_a'] / 3, ratio_gate_passed=True, **kw)
+    assert flat['nu2_orth'] <= 0 and flat['rv_q1_alpha'] is None and flat['dml_rv_q1_orth'] is None
+    passed = rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_d'], ratio_gate_passed=True, **kw)
+    assert passed['nu2_orth'] > 0 and passed['rv_q1_alpha'] == 0.0     # validated ratio, CI crosses zero
+
+
+def test_weighted_intercept_identity_influence_is_the_hajek_influence():
+    """Review counterexample (terra): estimate 1.5, cluster SE 0.1768 (the unnormalised term gave 0.3536)."""
+    res = rb.weighted_intercept_tmle([0.0, 2.0], [0.0, 0.0], [1.0, 1.0], [1.0, 3.0], delivered_shift=1.0,
+                                     likelihood='identity', clusters=['a', 'b'])
+    assert res['tmle_per_mmhg'] == pytest.approx(1.5) and res['se_cluster_per_mmhg'] == pytest.approx(
+        np.sqrt(2.0) / 8.0, rel=1e-12)
+    v = nuisances(seed=32)
+    n = len(v['y'])
+    w = v['rng'].uniform(0.5, 2.0, n)
+    moved = v['rng'].random(n) < 0.5
+    s = 2.0 * moved
+    q = w / w.sum()
+    out = rb.weighted_intercept_tmle(v['y'], v['mu_a'], v['mu_d'], v['r_a'], delivered_shift=float(q @ s),
+                                     weights=w, likelihood='identity', clusters=v['clusters'], row_shifts=s)
+    beta, _, _, u_ratio, _ = an.per_mmhg_influence(v['y'], v['mu_a'], v['mu_d'], v['r_a'], moved, 2.0, w, hajek=True)
+    assert out['tmle_per_mmhg'] == pytest.approx(beta, rel=1e-12)
+    assert out['se_cluster_per_mmhg'] == pytest.approx(an.cluster_influence(u_ratio, v['clusters'])['se_cluster'],
+                                                       rel=1e-10)

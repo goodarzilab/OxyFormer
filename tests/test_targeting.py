@@ -304,3 +304,46 @@ def test_weighted_intercept_logistic_newton_and_brent_agree_on_extreme_ratios():
     assert brent.status == "converged_brent"
     assert newton.epsilon == pytest.approx(brent.epsilon, abs=1e-9)
     assert newton.value == pytest.approx(brent.value, abs=1e-10)
+
+
+def test_weighted_intercept_newton_accepts_only_what_the_final_guard_accepts():
+    """Review counterexample (kimi): Newton stopped on sum(q r) = 5000 while the guard's scale was 1, then raised."""
+    f = fit_weighted_intercept(np.array([1e-13, 1.0 - 1e-12]), np.array([1e-13, 1.0 - 1e-12]), np.array([1e4, 1.0]),
+                               np.array([0.0, 1.0]), np.array([0.5, 0.5]), "logistic", clip=1e-12, tolerance=1e-10)
+    size = max(1.0, 0.5 * 1.0, float(np.array([0.5, 0.5]) @ (np.array([1e4, 1.0]) * np.asarray(f.mu_a))))
+    assert abs(f.moment) <= 1e-10 * size and np.isfinite(f.epsilon) and f.status.startswith("converged")
+    assert f.epsilon == pytest.approx(0.5 * np.log(1e-4), abs=1e-3)       # 1e4 p1 = 1 - p2 near the clip
+    capped = fit_weighted_intercept(np.array([1e-13, 1.0 - 1e-12]), np.array([1e-13, 1.0 - 1e-12]),
+                                    np.array([1e4, 1.0]), np.array([0.0, 1.0]), np.array([0.5, 0.5]), "logistic",
+                                    clip=1e-12, tolerance=1e-10, max_newton=1)   # Newton cannot finish: Brent does
+    # The score is nearly flat here (slope ~1e-10 per unit eps), so both roots pass the same guard; the
+    # targeted value they give is identical to machine precision.
+    assert capped.status == "converged_brent" and capped.epsilon == pytest.approx(f.epsilon, abs=1e-3)
+    assert capped.value == pytest.approx(f.value, abs=1e-12) and abs(capped.moment) <= 1e-10 * size
+
+
+def test_weighted_intercept_max_newton_zero_goes_straight_to_brent():
+    mu, md, r, _, y, w, _ = arrays("logistic")
+    brent = fit_weighted_intercept(mu, md, r, y, w, "logistic", max_newton=0)
+    newton = fit_weighted_intercept(mu, md, r, y, w, "logistic")
+    assert brent.status == "converged_brent" and brent.iterations > 0
+    assert newton.status == "converged" and brent.epsilon == pytest.approx(newton.epsilon, abs=1e-10)
+
+
+@pytest.mark.parametrize("likelihood", ["identity", "logistic"])
+def test_weighted_intercept_influence_is_the_exact_derivative_of_the_estimator(likelihood):
+    """Review counterexample (terra): the correction term lacked the 1 / sum(q r) Hajek normalisation."""
+    mu, md, r, _, y, w, _ = arrays(likelihood)
+    f = fit_weighted_intercept(mu, md, r, y, w, likelihood)
+    for i in range(len(y)):
+        h = 1e-4                                   # central difference in log w_i
+        up, down = w.copy(), w.copy()
+        up[i], down[i] = w[i] * (1 + h), w[i] * (1 - h)
+        derivative = (fit_weighted_intercept(mu, md, r, y, up, likelihood).value
+                      - fit_weighted_intercept(mu, md, r, y, down, likelihood).value) / (2 * h)
+        assert f.influence[i] == pytest.approx(derivative, rel=1e-5, abs=1e-9)    # w_i dpsi/dw_i
+    if likelihood == "identity":
+        q = w / w.sum()
+        e, eps = y - mu, float((q * r) @ (y - mu) / (q @ r))
+        hajek = (md - mu) + (r / (q @ r)) * (e - eps) - e
+        assert_allclose(f.influence, q * (hajek - q @ hajek), rtol=1e-12, atol=1e-14)
