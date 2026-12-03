@@ -422,3 +422,11 @@ def test_weighted_intercept_logistic_score_uses_the_complement_near_one():
     assert f.value == pytest.approx(expit(root) - 0.5, rel=1e-14)                             # 0.26916
     term = expit(logit(1e-17) + root)                              # each score term at the root, ~3.3e-17
     assert abs(f.moment) <= 1e-6 * term and np.isfinite(f.scores).all() and np.isfinite(f.influence).all()
+
+
+def test_fit_fluctuation_logistic_score_uses_the_complement_near_one():
+    """The r_d clever-covariate fluctuation had the same y - expit(eta) discontinuity at mu_a = nextafter(1, 0)."""
+    top = np.nextafter(1.0, 0.0)
+    root = -(logit(top) + logit(1e-17)) / 2
+    f = fit_fluctuation([top, 1e-17], [.5, .5], [1, 1], [1, 1], [1, 0], [1, 1], "logistic")
+    assert f.epsilon == pytest.approx(root, rel=1e-12) and f.value == pytest.approx(expit(root) - 0.5, rel=1e-12)

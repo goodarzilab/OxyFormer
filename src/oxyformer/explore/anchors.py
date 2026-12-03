@@ -1543,7 +1543,8 @@ def hajek_influence(y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.n
     plugin, e = mu_d - mu_a, y - mu_a
     r_bar = float(r_a[0]) if bool((r_a == r_a[0]).all()) else float(np.sum(w * r_a))
     _check(r_bar > 0, 'the weighted ratio mean must be positive')
-    c = float(np.sum(w * r_a * e)) / r_bar
+    e_pos = e[w > 0]                                # a constant residual is its own weighted mean, exactly
+    c = float(e_pos[0]) if bool((e_pos == e_pos[0]).all()) else float(np.sum(w * r_a * e)) / r_bar
     phi = plugin + ((r_a - r_bar) / r_bar) * (e - c)
     psi = float(np.sum(w * phi))
     return psi, w * (phi - psi)
@@ -2400,7 +2401,7 @@ def run_anchor(
             combos[0][0] if combos else None)
         q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}   # caller's objects
         same = next((unpermuted[key] for key in unpermuted
-                     if q_of.get(key[0]) == null_learners[0][0] and g_of.get(key[1]) == ng[0]), None)
+                     if q_of.get(key[0]) is null_learners[0][0] and g_of.get(key[1]) is ng[0]), None)
         null_observed: dict[str, float] = {}
         if same is not None:                      # identical estimator objects: their unpermuted value is known
             source = f'combo:{same}'

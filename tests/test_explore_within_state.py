@@ -1391,3 +1391,57 @@ def test_target_weights_are_normalised_by_their_maximum_first():
         gate = ws.evaluate_ratio_gate(r_a, r_d, [100., 110.], [103., 110.], platt_slopes=[1.0], weights=big)
         assert gate['passed'] == ref['passed'] and gate['nu2_orth'] == ref['nu2_orth']
         assert gate['shift_balance_error'] == ref['shift_balance_error'] and gate['mass_error'] == ref['mass_error']
+
+
+# ---------------------------------------------------------------------------
+# round 2 real-bug regressions
+# ---------------------------------------------------------------------------
+
+def test_run_within_state_accepts_zero_one_indicators():
+    """A 0/1 float target could not index (IndexError); a 0/1 int one indexed rows 0 and 1 ('no movers')."""
+    base = synthetic_inputs(n_states=3, counties_per_state=6, tracts=4, seed=1)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+
+    def run(target, moved):
+        data = ws.WithinStateInputs(ids=base.ids, a=base.a, y=base.y, X=base.X, counties=base.counties,
+                                    states=base.states, target=target, moved=moved)
+        out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g],
+                                  combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')])
+        return out['n_targets'], out['n_movers'], out['results'][ws.PRIMARY_LABEL]['one_step']['per_mmhg']
+
+    reference = run(np.asarray(base.target, bool), np.asarray(base.moved, bool))
+    for kind in (float, int):
+        assert run(np.asarray(base.target, kind), np.asarray(base.moved, kind)) == reference
+    with pytest.raises(ValueError, match='0/1 indicator'):
+        run(np.where(base.target, 0.5, 0.0), base.moved)
+
+
+def test_null_comparator_reuse_requires_the_same_learner_objects():
+    """An equal-by-value twin (same name, factory and seed) is not the same estimator object: refit, never reuse."""
+    from dataclasses import replace
+    data = synthetic_inputs(n_states=3, counties_per_state=6, tracts=4)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    q_twin, g_twin = replace(q), replace(g)
+    assert q_twin == q and q_twin is not q and g_twin == g and g_twin is not g
+    combos = [(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    twin = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
+                               null_learners=([q_twin], [g_twin]))
+    assert twin['null_distribution']['observed_label'] == 'null_learners_on_unpermuted_data'
+    same = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
+                               null_learners=([q], [g]))
+    assert same['null_distribution']['observed_label'] == f'combo:{ws.PRIMARY_LABEL}'
+
+
+def test_hajek_constant_residual_gives_exact_zero_augmentation():
+    """Constant residual 0.1 with ratios [0.5, 1, 1.5]: mean(r e) / mean(r) = 0.10000000000000002 left e - c != 0."""
+    m = np.array([True, False, False])
+    mu, r = np.zeros(3), np.array([0.5, 1.0, 1.5])
+    assert float(np.mean(r * 0.1)) / float(np.mean(r)) != 0.1                     # the old c
+    h = ws.score_within_state_estimate('h', mu + 0.1, mu, mu + 0.08 * m, r, np.arange(3) % 2,
+                                       np.arange(3).astype(str), {}, float(np.mean(2.0 * m)), moved=m,
+                                       delta=2.0)['hajek_one_step']
+    assert h['per_mmhg'] == 0.04 and h['se_cluster_per_mmhg'] == 0.0 and h['ci95_sp100_per_mmhg'] == [0.04, 0.04]
+    psi, u = an.hajek_influence(mu + 0.1, mu, mu + 0.08 * m, r, np.ones(3))           # anchors: same row score
+    w, plugin = an._normalised(np.ones(3), 3), np.array([0.08, 0.0, 0.0])            # phi^H is exactly the plug-in
+    assert psi == float(np.sum(w * plugin))
+    np.testing.assert_array_equal(u, w * (plugin - psi))

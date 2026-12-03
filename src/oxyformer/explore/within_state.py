@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from importlib import import_module, metadata
 import json
@@ -1263,7 +1263,9 @@ def score_within_state_estimate(
     # influence carries the delta-method term for mean(r): (r / r_bar)(e - c) - e + c = ((r - r_bar) / r_bar)(e - c).
     mean_r = float(r_a[0]) if bool((r_a == r_a[0]).all()) else float(np.mean(r_a))   # a constant is its own mean
     residual = y - mu_a
-    c_hajek = float(np.mean(r_a * residual)) / mean_r
+    # A constant residual is its own ratio-weighted mean (exactly): e - c is then exactly 0 on every row.
+    c_hajek = (float(residual[0]) if bool((residual == residual[0]).all())
+               else float(np.mean(r_a * residual)) / mean_r)
     # Uncentred Hajek row score phi^H = plugin + ((r - r_bar) / r_bar)(e - c), mean psi^H: the augmentation is one
     # product, never (r / r_bar)(e - c) - e with c re-added, so a constant ratio leaves exactly the plug-in.
     phi_hajek = plugin + ((r_a - mean_r) / mean_r) * (residual - c_hajek)
@@ -1420,6 +1422,15 @@ def _ratio_gates(fits: CrossFitResult, names: Sequence[str], a_t: np.ndarray, a_
                                       platt_slopes=[p['slope'] for p in fits.platt[name]]) for name in names}
 
 
+def _indicator(values: Any, name: str) -> np.ndarray:
+    """A boolean mask from a boolean or 0/1 (int or float) indicator; anything else raises."""
+    v = np.asarray(values)
+    if v.dtype == bool:
+        return v
+    require(v.ndim == 1 and bool(np.isin(v, (0, 1)).all()), f'{name} must be a boolean or 0/1 indicator')
+    return v == 1
+
+
 def run_within_state(
     data: WithinStateInputs, *, delta: float, county_locs: Mapping[str, tuple[float, float]],
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
@@ -1463,15 +1474,17 @@ def run_within_state(
     require(NULL_LABEL not in labels, f'a combination may not be labelled {NULL_LABEL!r}')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
     require(len(inf_states) == len(data.a), 'inference_states is misaligned')
+    # Boolean masks first: a 0/1 float target cannot index, and a 0/1 int one would index rows 0 and 1.
+    target, moved = _indicator(data.target, 'target'), _indicator(data.moved, 'moved')
+    data = replace(data, target=target, moved=moved)        # every later use (fits, nulls, shifts) sees masks
     splits = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
     all_states = sorted(np.unique(data.states).tolist())
-    n_t = int(np.asarray(data.target).sum())
-    n_m = int(np.asarray(data.moved)[np.asarray(data.target)].sum())
+    n_t = int(target.sum())
+    n_m = int(moved[target].sum())
     require(n_m > 0, 'no movers among targets')
     delivered = float(delta * n_m / n_t)
     fits = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=q_learners,
                                          g_learners=g_learners, all_states=all_states, log=log)
-    target = np.asarray(data.target, dtype=bool)
     y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], inf_states[target]
     a_t = data.a[target]
     gates = _ratio_gates(fits, [g.name for g in g_learners], a_t, data.shifted(delta)[target])
@@ -1521,7 +1534,7 @@ def run_within_state(
         reference = PRIMARY_LABEL if PRIMARY_LABEL in results else (combos[0][0] if combos else None)
         primary_observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
         q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}
-        same = next((key for key in unpermuted if q_of.get(key[0]) == nq[0] and g_of.get(key[1]) == ng[0]), None)
+        same = next((key for key in unpermuted if q_of.get(key[0]) is nq[0] and g_of.get(key[1]) is ng[0]), None)
         if same is not None:                      # identical estimator objects: its unpermuted value is known
             null_observed, source = unpermuted[same][1], f'combo:{unpermuted[same][0]}'
         else:                                     # the null estimator itself on the unpermuted data

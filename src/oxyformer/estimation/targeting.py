@@ -67,6 +67,27 @@ def _inputs(mu, ratios, outcomes, weights, likelihood, population):
     return mu, r, y, q
 
 
+def logistic_residual(outcomes, eta):
+    """``y - expit(eta)`` as ``y expit(-eta) - (1 - y) expit(eta)``: exact near both ends of (0, 1).
+
+    ``1 - expit(eta)`` rounds to 0.0 once ``expit(eta) > 1 - 2^-54`` (``eta > ~37``), which makes a
+    logistic score discontinuous and its value lose every term with ``y = 1``.
+    """
+    return outcomes * expit(-eta) - (1.0 - outcomes) * expit(eta)
+
+
+def logistic_slope(eta):
+    """``d expit / d eta = expit(eta) expit(-eta)`` (never ``p (1 - p)``, which is 0 once ``p`` rounds to 1)."""
+    return expit(eta) * expit(-eta)
+
+
+def _residual(y, mu, ratio, epsilon, likelihood):
+    """``y - mu*`` with ``mu* = link^{-1}(link(mu) + epsilon ratio)``; logistic via :func:`logistic_residual`."""
+    if likelihood == "logistic" and np.isfinite(epsilon):
+        return logistic_residual(y, logit(mu) + epsilon * ratio)
+    return y - _updated(mu, ratio, epsilon, likelihood)
+
+
 def _updated(mu, ratio, epsilon, likelihood):
     if likelihood == "identity":
         return mu + epsilon * ratio
@@ -135,7 +156,7 @@ def fit_fluctuation(mu_a, mu_d, r_a, r_d, outcomes, weights, likelihood, *,
     qa, ya, ma = q[active], y[active], mu[active]
 
     def moment(t):
-        return float((qa * h) @ (ya - _updated(ma, h, t, likelihood)))
+        return float((qa * h) @ _residual(ya, ma, h, t, likelihood))
 
     if not active.any():
         epsilon, status = 0.0, "flat"
@@ -164,9 +185,11 @@ def fit_fluctuation(mu_a, mu_d, r_a, r_d, outcomes, weights, likelihood, *,
     factual = _updated(mu, r, epsilon, likelihood)
     shifted = _updated(md, rd, epsilon, likelihood)
     require(bool(np.isfinite(factual).all() & np.isfinite(shifted).all()), "nonfinite targeted predictions")
-    correction = r * (y - factual)
-    value = float(q @ (shifted - y))
-    scores = shifted - y + correction
+    # Stable residuals (logistic: y expit(-eta) - (1 - y) expit(eta)) in the moment, the correction and the value.
+    correction = r * _residual(y, mu, r, epsilon, likelihood)
+    contrast = -_residual(y, md, rd, epsilon, likelihood)           # mu_d* - Y
+    value = float(q @ contrast)
+    scores = contrast + correction
     influence = q * (scores - value)
     residual = float(q @ correction)
     size = max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual))))
@@ -239,7 +262,8 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
     ``[clip, min(1 - clip, nextafter(1, 0))]`` before ``logit`` (``1 - clip`` rounds to 1.0 once
     ``clip < 2**-54``, and the upper end must stay below 1). The score residual is evaluated as
-    ``y expit(-eta) - (1 - y) expit(eta)`` and ``mu*'`` as ``expit(eta) expit(-eta)``, never as
+    ``y expit(-eta) - (1 - y) expit(eta)`` (the value's and scores' ``mu_d* - Y`` likewise) and
+    ``mu*'`` as ``expit(eta) expit(-eta)``, never as
     ``y - expit(eta)`` or ``p (1 - p)``: near ``mu* = 1`` the complement ``1 - expit(eta)`` rounds to
     0.0 and would make the score discontinuous (with ``clip = 1e-17`` its root is lost). The root of
     the strictly decreasing score is
@@ -280,20 +304,18 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         return expit(logit(base) + eps)
 
     def score_residual(base, eps, yy):
-        """``Y - mu*``; logistic: ``y expit(-eta) - (1 - y) expit(eta)``, so ``1 - expit(eta)`` never rounds to 0."""
+        """``Y - mu*``; logistic: :func:`logistic_residual`, so ``1 - expit(eta)`` never rounds to 0."""
         if likelihood == "identity" or np.isinf(eps):
             return yy - update(base, eps)
-        eta = logit(base) + eps
-        return yy * expit(-eta) - (1.0 - yy) * expit(eta)
+        return logistic_residual(yy, logit(base) + eps)
 
     def derivative(base, eps):
-        """``d mu* / d eps``: 1 (identity) or ``expit(eta) expit(-eta)``, accurate at both ends of (0, 1)."""
+        """``d mu* / d eps``: 1 (identity) or :func:`logistic_slope`, accurate at both ends of (0, 1)."""
         if likelihood == "identity":
             return np.ones_like(base)
         if np.isinf(eps):
             return np.zeros_like(base)
-        eta = logit(base) + eps
-        return expit(eta) * expit(-eta)
+        return logistic_slope(logit(base) + eps)
 
     def moment(eps):
         return float(h[active] @ score_residual(mu[active], eps, y[active]))
@@ -349,7 +371,8 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     factual, shifted = update(mu, epsilon), update(md, epsilon)
     require(bool(np.isfinite(factual).all() & np.isfinite(shifted).all()), "nonfinite targeted predictions")
     correction = r * score_residual(mu, epsilon, y)
-    value = float(q @ (shifted - y))
+    contrast = -score_residual(md, epsilon, y)          # mu_d* - Y, as stably as the score residual
+    value = float(q @ contrast)
     d_factual, d_shifted = derivative(mu, epsilon), derivative(md, epsilon)
     denominator = float(q @ (r * d_factual))
     # dvalue/deps over deps/dP: the exact linearisation; at a logistic boundary optimum its exact limit.
@@ -358,7 +381,7 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         kappa_w = logistic_boundary_ratio(q, md, ones, q * r, mu, ones, np.sign(epsilon))
     else:
         kappa_w = float(q @ d_shifted) / denominator if denominator > 0 else 1.0
-    scores = shifted - y + kappa_w * correction
+    scores = contrast + kappa_w * correction
     influence = q * (scores - value)
     residual = float(q @ correction)
     if status not in ("boundary", "flat"):

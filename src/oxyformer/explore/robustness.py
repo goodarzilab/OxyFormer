@@ -40,10 +40,12 @@ import math
 from typing import Any, Literal
 
 import numpy as np
+from scipy.special import logit
 from scipy.stats import t as student_t
 
 from oxyformer.estimation.influence import normalized_weights
-from oxyformer.estimation.targeting import fit_fluctuation, fit_weighted_intercept, logistic_boundary_ratio
+from oxyformer.estimation.targeting import (fit_fluctuation, fit_weighted_intercept, logistic_boundary_ratio,
+                                            logistic_residual, logistic_slope)
 from oxyformer.explore.within_state import Z95, compute_state_cluster_inference, riesz_diagnostics
 from oxyformer.provenance import require
 
@@ -256,19 +258,23 @@ def _cv_tmle_linearisation(fluct: Any, base_a: np.ndarray, base_d: np.ndarray, r
     when it is smaller. A zero correction is never multiplied by an infinite ``kappa_r``.
     """
     factual, shifted = np.asarray(fluct.mu_a, dtype=np.float64), np.asarray(fluct.mu_d, dtype=np.float64)
+    contrast, residual_a = shifted - y, y - factual
     if likelihood == 'logistic' and fluct.status == 'boundary':
         kappa_r = logistic_boundary_ratio(q * r_d, base_d, r_d, q * r_a ** 2, base_a, r_a, np.sign(fluct.epsilon))
     else:
         if likelihood == 'identity':
             d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
-        else:
-            d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
+        else:                  # on the link scale: p (1 - p) and y - p lose everything once p rounds to 1
+            eta_a = logit(base_a) + fluct.epsilon * r_a
+            eta_d = logit(base_d) + fluct.epsilon * r_d
+            d_factual, d_shifted = logistic_slope(eta_a), logistic_slope(eta_d)
+            residual_a, contrast = logistic_residual(y, eta_a), -logistic_residual(y, eta_d)
         denominator = float(q @ (r_a ** 2 * d_factual))
         kappa_r = float(q @ (r_d * d_shifted)) / denominator if denominator > 0 else 1.0
-    correction = r_a * (y - factual)
+    correction = r_a * residual_a
     with np.errstate(invalid='ignore'):
         scaled = np.where(correction == 0.0, 0.0, kappa_r * correction)
-    return kappa_r, shifted - y + scaled
+    return kappa_r, contrast + scaled
 
 
 def _targeted_inference(u: np.ndarray, beta: float, q: np.ndarray, r_a: np.ndarray, clusters: Any,

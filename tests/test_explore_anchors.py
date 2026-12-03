@@ -2599,3 +2599,17 @@ def test_unit_years_are_parsed_as_integer_years():
                 [2024, 'abc', 2024, 2024]):
         with pytest.raises(ValueError):
             permute(np.array(bad, dtype=object))
+
+
+def test_run_anchor_null_reuse_requires_the_same_learner_objects():
+    """An equal-by-value twin learner is a different object: the null estimator is refitted, never reused."""
+    from dataclasses import replace
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    assert replace(q) == q and replace(q) is not q
+    combos = [(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    twin = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos,
+                         null_learners=([replace(q)], [replace(g)]))
+    for scheme in ('equal_cluster', 'equal_unit'):
+        assert twin['null_distribution'][scheme]['observed_label'] == 'null_learners_on_unpermuted_data'

@@ -944,3 +944,30 @@ def test_dml_bounds_and_the_ratio_gate_read_the_same_exact_nu2_orth_on_raw_weigh
     huge = rb.compute_dml_ovb_bounds([1., 2., 4.], [0., 1., 2.], r, d, estimate_per_mmhg=0.1, delivered_shift=1.0,
                                      weights=w * 2.0 ** 1019, ratio_gate_passed=True)   # sum would overflow 1e308
     assert huge['nu2_orth'] == exact and huge['sigma2'] == pytest.approx(bounds['sigma2'], rel=1e-15)
+
+
+def test_weighted_intercept_value_and_scores_use_the_stable_logistic_residual():
+    """mu_d* - Y rounded to 0 on y = 1 rows (expit(eta) == 1.0), so the null contrast came out 1.7e-17, CI off 0."""
+    from scipy.special import logit
+    y = (np.arange(20) % 2).astype(float)
+    f = fit_weighted_intercept(y, y, np.ones(20), y, np.ones(20), 'logistic', clip=1e-17)
+    assert expit(logit(np.nextafter(1.0, 0.0)) + f.epsilon) == 1.0                # the old shifted - y on y = 1
+    assert all(s == 0.0 for s in f.scores)                     # contrast + kappa_w correction cancel row by row
+    res = rb.weighted_intercept_tmle(y, y, y, np.ones(20), delivered_shift=1.0, clip_eps=1e-17,
+                                     clusters=np.arange(20))
+    assert abs(res['tmle_per_mmhg']) <= 1e-30 and max(map(abs, res['ci95_cluster_per_mmhg'])) <= 1e-30
+
+
+def test_cv_tmle_solves_the_stable_logistic_score_at_a_tiny_clip():
+    """y - expit(eta) made the r_d fluctuation's score discontinuous at clip 1e-17: eps 1.7e-14, kappa 5e16."""
+    from scipy.special import logit
+    res = rb.cv_tmle_confirmation([1, 0], [1, 0], [.5, .5], [1, 1], [1, 1], delivered_shift=1.0,
+                                  likelihood='logistic', clip_eps=1e-17)
+    a, b = logit(np.nextafter(1.0, 0.0)), logit(1e-17)
+    root = -(a + b) / 2                                            # 0.5 expit(-(a + e)) = 0.5 expit(b + e)
+    assert res['epsilon'] == pytest.approx(root, rel=1e-12) and res['psi'] == pytest.approx(expit(root) - 0.5,
+                                                                                          rel=1e-12)
+    slope = lambda eta: expit(eta) * expit(-eta)                   # noqa: E731
+    kappa = slope(root) / (0.5 * (slope(a + root) + slope(b + root)))
+    assert res['linearisation_factor'] == pytest.approx(kappa, rel=1e-9)
+    assert res['inference_withheld_reason'] is None
