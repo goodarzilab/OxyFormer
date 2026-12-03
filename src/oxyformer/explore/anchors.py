@@ -477,7 +477,7 @@ def _numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors='coerce')
 
 
-MISSING_TEXT = frozenset({'nan', 'none', 'na', '<na>', 'null'})   # CSV spellings of a missing cell
+MISSING_TEXT = frozenset({'nan', 'none', 'na', 'n/a', '<na>', 'null'})   # CSV spellings of a missing cell
 
 
 def _missing_text(text: pd.Series) -> np.ndarray:
@@ -490,7 +490,7 @@ def integer_codes(series: pd.Series, field: str) -> pd.Series:
 
     ``3``, ``'3'``, ``' 03 '`` and ``3.0`` (a float column produced by a missing cell)
     all become ``'3'``; ``None``, ``NaN``, blank strings and CSV-serialised missing tokens
-    (``'nan'``, ``'NaN'``, ``'None'``, ``'NA'``, ``'<NA>'``, ``'null'``) are missing. A present
+    (``'nan'``, ``'NaN'``, ``'None'``, ``'NA'``, ``'N/A'``, ``'<NA>'``, ``'null'``) are missing. A present
     value that is not an integer (``3.5``, ``'abc'``, ``inf``) raises ``ValueError`` rather
     than silently becoming a new code. Callers zero-pad where a code has a fixed width.
     """
@@ -632,7 +632,7 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         if len(modules_by_year) > 1:               # pooled years: present is enough; missing codes then raise
             return True
         codes = r0[spec.municipality_field].astype('string').str.strip()
-        return bool((codes.notna() & (codes != '')).any())    # single year: an all-blank UBIGEO is absent
+        return bool((~_missing_text(codes)).any())   # single year: all blank / 'NA' / 'nan' ... is absent
 
     lacking = sorted(int(year) for year in modules_by_year if not carries_ubigeo(year))
     _check(len(modules_by_year) == 1 or not lacking,
@@ -2412,7 +2412,7 @@ def run_anchor(
             # Exposure-balanced folds rebuilt from each draw's exposures, as the observed folds were, unless that
             # would starve the g learners' inner folds of target clusters (within_state.null_draw_folds).
             splits_k, scheme_k = null_draw_folds(ws_data.counties, ws_data.states, a_null, n_splits, target,
-                                                 required, splits)
+                                                 required, splits, ids=ws_data.ids, g_learners=ng)
             fold_schemes.append(scheme_k)
             fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1], g_learners=[],
@@ -2443,9 +2443,12 @@ def run_anchor(
             null_observed = {name: unpermuted_value[name][same] for name in schemes}
         else:                                     # the null estimator itself on the unpermuted data
             source = 'null_learners_on_unpermuted_data'
-            fit_0 = fit_cross_fitted_within_state(ws_data, splits, delta=delta, q_learners=nq[:1], g_learners=[],
+            # The draws' fold recipe on the unpermuted exposures (the observed folds unless they starve null g).
+            splits_0, _ = null_draw_folds(ws_data.counties, ws_data.states, ws_data.a, n_splits, target, required,
+                                          splits, ids=ws_data.ids, g_learners=ng)
+            fit_0 = fit_cross_fitted_within_state(ws_data, splits_0, delta=delta, q_learners=nq[:1], g_learners=[],
                                                   all_states=all_strata, log=log)
-            rw_0 = _scheme_g_fits(ws_data, splits, delta, ng[:1], schemes, all_strata)[0]
+            rw_0 = _scheme_g_fits(ws_data, splits_0, delta, ng[:1], schemes, all_strata)[0]
             for name, w in schemes.items():
                 null_observed[name] = score_anchor_estimate(
                     ANCHOR_NULL_LABEL, y_t, fit_0.mu_a[qn], fit_0.mu_d[qn], rw_0[name][gn], fit_0.fold_ids, c_t,
@@ -2510,7 +2513,11 @@ def _fmt(value: Any, spec: str = '+.4f') -> str:
 
 def render_anchor_markdown(payload: Mapping[str, Any]) -> str:
     """Markdown readout carrying the exploratory notice and every permanent reporting invariant."""
-    with_null = [scheme for scheme, models in payload['results'].items() if ANCHOR_NULL_LABEL in models]
+    # A null ran only if the payload records one (its distribution or seed) *and* a scheme holds its estimate: a
+    # no-null run may use ANCHOR_NULL_LABEL as an ordinary combination label, and a stored seed alone is no null.
+    ran = payload.get('null_distribution') is not None or payload.get('null_seed') is not None
+    with_null = ([scheme for scheme, models in payload['results'].items() if ANCHOR_NULL_LABEL in models]
+                 if ran else [])
     without_null = [scheme for scheme in payload['results'] if scheme not in with_null]
     if with_null:
         seed = payload.get('null_seed')

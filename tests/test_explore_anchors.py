@@ -2739,3 +2739,36 @@ def test_run_anchor_forwards_explicit_unit_years_to_the_psu_null():
             assert run['null_distribution'][scheme]['draws'] == labelled['null_distribution'][scheme]['draws']
     with pytest.raises(ValueError, match='unit_years needs exposure_units'):
         an.AnchorInputs(unit_years=years, **common)
+
+
+def test_single_year_ubigeo_of_missing_tokens_is_treated_as_absent():
+    """terra / sol / kimi-k3: an all-'NA' (or 'nan', 'null', 'N/A', ...) UBIGEO column counted as present."""
+    for token in ('NA', 'nan', ' nAn ', 'null', 'N/A', '<NA>', 'None'):
+        modules = peru_modules(2023)
+        modules['RECH0']['UBIGEO'] = token
+        frame = an.load_peru_endes_frame({2023: modules})
+        assert frame.audit['panel_key'] == 'HV024+HV001' and list(frame.clusters) == ['01:10', '01:10', '02:20',
+                                                                                     '02:30']
+
+
+def test_n_slash_a_is_a_missing_code():
+    """sol: CODPTORE 'N/A' raised 'non-integer codes' instead of being audited as '<missing>'."""
+    assert 'n/a' in an.MISSING_TEXT and an.integer_codes(pd.Series(['N/A', ' n/a ']), 'x').isna().all()
+    births, exposure = colombia_tables()
+    spelled, blank = births.copy(), births.copy()
+    spelled.loc[0, 'CODPTORE'], blank.loc[0, 'CODPTORE'] = 'N/A', None
+    a = an.load_colombia_dane_frame(spelled, exposure, on_unmatched='drop')
+    b = an.load_colombia_dane_frame(blank, exposure, on_unmatched='drop')
+    assert list(a.ids) == list(b.ids) and a.audit['excluded_unmatched_municipalities'] == {'25999': 1, '<missing>': 1}
+
+
+def test_markdown_never_claims_a_null_for_a_combination_labelled_like_the_null():
+    """sol: a no-null run may label a combination ANCHOR_NULL_LABEL; the readout claimed a permutation null ran."""
+    d = cluster_design(seed=11, n_strata=3, clusters_per_stratum=24, rows=5)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('lin')], g_learners=[logistic_g('logit')],
+                        combos=[(an.ANCHOR_NULL_LABEL, 'lin', 'logit')])
+    payload = an.anchor_payload('s', 'y', 'u', run)
+    assert payload['null_seed'] is None and payload['null_distribution'] is None
+    md = an.render_anchor_markdown(payload)
+    assert 'no permutation null was run' in md and 'permuted-A null' not in md

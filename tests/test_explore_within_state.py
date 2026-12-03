@@ -1537,3 +1537,47 @@ def test_flag_stratum_shift_is_the_exact_row_shift_mean():
     assert float(np.mean(np.where(k[:20], 0.1, 0.0))) != exact                       # the old stratum mean
     for key in ('flag_1', 'flag_3'):
         assert s['flag_stratified_descriptive'][key]['delivered_shift_mmhg'] == exact
+
+
+def test_unpermuted_null_refit_uses_the_draws_fold_recipe():
+    """terra / sol: the null comparator refit reused the primary folds, which can starve a null g that needs more
+    inner folds than the primary g; it now builds its folds exactly as the draws do."""
+    from dataclasses import replace
+    data = next(d for d in (_tail_county_inputs(s) for s in range(40))
+                if ws.min_training_target_counties(ws.make_balanced_county_folds(d.counties, d.states, d.a, 2),
+                                                   d.counties, d.target) == 2)
+    q = linear_q('A6-Q')
+    g2 = replace(logistic_g('A7-g'), inner_splits=2)                # the primary g: 2 inner folds suffice
+    g3 = replace(logistic_g('A7-g'), inner_splits=3)                # the null g: 3 inner folds
+    target = np.asarray(data.target, bool)
+    observed = ws.make_balanced_county_folds(data.counties, data.states, data.a, 2)
+    splits_0, scheme = ws.null_draw_folds(data.counties, data.states, data.a, 2, target, 3, observed,
+                                          ids=data.ids, g_learners=[g3])
+    assert scheme == 'target_balanced' and ws.min_training_target_counties(splits_0, data.counties, target) == 3
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g2], n_splits=2,
+                              combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g3]))
+    nd = out['null_distribution']
+    assert nd['observed_label'] == 'null_learners_on_unpermuted_data' and np.isfinite(nd['null_observed_per_mmhg'])
+
+
+def test_null_draw_folds_check_the_capped_training_counties():
+    """sol: with original_cap, the g fit keeps a hash-capped subset of each fold's training targets, which can span
+    fewer counties than inner_splits even when the uncapped fold had enough."""
+    from dataclasses import replace
+    base = synthetic_inputs(seed=1, n_states=2, counties_per_state=6, tracts=2)
+    target = np.asarray(base.target, bool)
+    observed = ws.make_balanced_county_folds(base.counties, base.states, base.a, 2)
+
+    def capped_ok(splits, g):
+        return all(len(np.unique(base.counties[tr[target[tr]]][ws.deterministic_subsample_idx(
+            base.ids[tr[target[tr]]], cap=3, salt=f'{g.salt}-{g.seed + 10 * fold}')])) >= 3
+            for fold, (tr, _) in enumerate(splits))
+
+    target_folds = ws.make_balanced_county_folds(base.counties, base.states, base.a, 2, target=target)
+    g = next(g for g in (replace(logistic_g('A7-g', seed=s), original_cap=3) for s in range(200))
+             if not capped_ok(observed, g) and capped_ok(target_folds, g))
+    assert ws.min_training_target_counties(observed, base.counties, target) >= 3          # fine before the cap
+    assert ws.null_draw_folds(base.counties, base.states, base.a, 2, target, 3, observed)[1] == 'exposure_balanced'
+    splits, scheme = ws.null_draw_folds(base.counties, base.states, base.a, 2, target, 3, observed,
+                                        ids=base.ids, g_learners=[g])
+    assert scheme == 'target_balanced' and capped_ok(splits, g)

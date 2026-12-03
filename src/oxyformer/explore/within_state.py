@@ -1461,23 +1461,47 @@ def min_training_target_counties(splits: Sequence[tuple[np.ndarray, np.ndarray]]
     return min(len(np.unique(counties[tr[target[tr]]])) for tr, _ in splits)
 
 
+def _null_folds_feasible(splits: Sequence[tuple[np.ndarray, np.ndarray]], counties: np.ndarray,
+                         target: np.ndarray, required: int, ids: np.ndarray | None,
+                         g_learners: Sequence[Any]) -> bool:
+    """Every fold trains on ``required`` target counties, also after each capped g's deterministic cap.
+
+    A g with ``original_cap`` keeps ``deterministic_subsample_idx(ids, cap, f'{salt}-{seed + 10 fold}')``
+    of a fold's training targets (as :func:`fit_cross_fitted_within_state` and the anchors' g fits
+    draw it); those rows must still span ``g.inner_splits`` counties.
+    """
+    if min_training_target_counties(splits, counties, target) < required:
+        return False
+    for g in g_learners:
+        cap = getattr(g, 'original_cap', None)
+        if cap is None or ids is None:
+            continue
+        for fold, (tr, _) in enumerate(splits):
+            tr_t = tr[target[tr]]
+            keep = deterministic_subsample_idx(ids[tr_t], cap=int(cap), salt=f'{g.salt}-{g.seed + 10 * fold}')
+            if len(np.unique(counties[tr_t][keep])) < int(g.inner_splits):
+                return False
+    return True
+
+
 def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray, n_splits: int,
-                    target: np.ndarray, required: int,
-                    observed: Sequence[tuple[np.ndarray, np.ndarray]]) -> tuple[list, str]:
-    """One permutation draw's outer folds and how they were built.
+                    target: np.ndarray, required: int, observed: Sequence[tuple[np.ndarray, np.ndarray]], *,
+                    ids: np.ndarray | None = None, g_learners: Sequence[Any] = ()) -> tuple[list, str]:
+    """One permutation draw's (or the unpermuted null refit's) outer folds and how they were built.
 
     ``'exposure_balanced'``: rebuilt from the draw's own exposures, as the observed folds were.
     When that leaves some fold fewer than ``required`` training target counties (the g learners'
-    inner folds), ``'target_balanced'``: target and other counties balanced separately, which
+    inner folds), or fewer than ``g.inner_splits`` after a capped g's deterministic cap (``ids``,
+    ``g_learners``), ``'target_balanced'``: target and other counties balanced separately, which
     trains every fold on at least ``T - ceil(T / n_splits)`` target counties, never fewer than the
     observed folds did. ``'observed'``: the observed folds, only if even that falls short.
     """
-    splits = make_balanced_county_folds(counties, states, a_null, n_splits)
-    if min_training_target_counties(splits, counties, target) >= required:
-        return splits, 'exposure_balanced'
-    splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=target)
-    if min_training_target_counties(splits, counties, target) >= required:
-        return splits, 'target_balanced'
+    counties, target = np.asarray(counties), np.asarray(target, dtype=bool)
+    ids = None if ids is None else np.asarray(ids)
+    for scheme, balance in (('exposure_balanced', None), ('target_balanced', target)):
+        splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=balance)
+        if _null_folds_feasible(splits, counties, target, required, ids, g_learners):
+            return splits, scheme
     return list(observed), 'observed'
 
 
@@ -1512,8 +1536,9 @@ def run_within_state(
     (:func:`select_g_learner`; ``'descriptive_plugin_only'`` when no learner passes).
 
     Nulls. Each of ``n_null_perms`` draws permutes A within state with seed
-    ``null_seed + k`` (moved fixed), reuses the outer folds and scores the null's first Q
-    with its first g. Draw 0 is reported in full as ``NULL_LABEL``; ``null_distribution``
+    ``null_seed + k`` (moved fixed), rebuilds the exposure-balanced outer folds from its own
+    exposures (:func:`null_draw_folds`, which never starves the null g learners' inner folds;
+    ``null_fold_schemes`` records the recipe used) and scores the null's first Q with its first g. Draw 0 is reported in full as ``NULL_LABEL``; ``null_distribution``
     (:func:`summarize_null_draws`) compares all draws with the *same* null estimator on the
     unpermuted data (``null_observed_per_mmhg``): the primary combination's value is reused only
     when a combination uses the identical null learner objects (same config and seeds),
@@ -1578,7 +1603,7 @@ def run_within_state(
             # The folds are exposure-balanced: each draw rebuilds them from its own exposures, as the observed
             # statistic did, unless that would starve the g learners' inner folds of target counties.
             splits_k, scheme_k = null_draw_folds(data.counties, data.states, a_null, n_splits, target, required,
-                                                 splits)
+                                                 splits, ids=data.ids, g_learners=ng)
             fold_schemes.append(scheme_k)
             fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1],
@@ -1604,7 +1629,10 @@ def run_within_state(
         if same is not None:                      # identical estimator objects: its unpermuted value is known
             null_observed, source = unpermuted[same][1], f'combo:{unpermuted[same][0]}'
         else:                                     # the null estimator itself on the unpermuted data
-            fit_0 = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=nq[:1], g_learners=ng[:1],
+            # The draws' fold recipe on the unpermuted exposures (the observed folds unless they starve null g).
+            splits_0, _ = null_draw_folds(data.counties, data.states, data.a, n_splits, target, required, splits,
+                                          ids=data.ids, g_learners=ng)
+            fit_0 = fit_cross_fitted_within_state(data, splits_0, delta=delta, q_learners=nq[:1], g_learners=ng[:1],
                                                   all_states=all_states, log=log)
             null_observed = score_within_state_estimate(
                 NULL_LABEL, y_t, fit_0.mu_a[qn], fit_0.mu_d[qn], fit_0.r_a[gn], fit_0.fold_ids, c_t, county_locs,
