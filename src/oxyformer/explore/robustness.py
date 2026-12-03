@@ -604,8 +604,9 @@ def compute_dml_ovb_bounds(
       estimator of ``nu^2``);
     * ``rv_q1_alpha`` (orthogonal): ``None`` like the point values whenever the gate failed
       or ``nu2_orth <= 0`` (no bound is reported for an unvalidated ratio, not even ``0``);
-      otherwise ``0.0`` when the calibrated interval ``ci95_per_mmhg`` crosses zero, else the
-      value at the interval endpoint nearest zero.
+      otherwise ``0.0`` when the calibrated interval ``ci95_per_mmhg`` crosses zero (also with
+      ``sigma2 == 0``, e.g. a validated exact null ``[0, 0]``), else the value at the interval
+      endpoint nearest zero (``None`` when ``S = 0``).
 
     With ``clusters`` on individual-level rows (more rows than clusters) it also reports the
     between-cluster residual variance share ``sigma2_between_share = Var_q(E_q[e | cluster]) /
@@ -640,10 +641,12 @@ def compute_dml_ovb_bounds(
         lo, hi = (float(v) for v in ci95_per_mmhg)
         require(np.isfinite(lo) and np.isfinite(hi) and lo <= hi, 'calibrated interval must be finite and ordered')
         ci = [lo, hi]
-        if rv_orth is None:                         # gate failed or nu2_orth <= 0: no bound at all
+        if not validated:                           # gate failed or nu2_orth <= 0: no bound at all
             rv_alpha_case = 'withheld'
-        elif lo <= 0.0 <= hi:
+        elif lo <= 0.0 <= hi:                       # before the scale: a validated zero-variance null gives 0.0
             rv_alpha, rv_alpha_case = 0.0, 'interval_crosses_zero'
+        elif rv_orth is None:                       # validated, but S = 0 leaves no finite robustness value
+            rv_alpha_case = 'withheld'
         else:
             rv_alpha, rv_alpha_case = _rv_from_ratio(min(abs(lo), abs(hi)), s_orth), 'nearest_endpoint'
     cluster_block = None

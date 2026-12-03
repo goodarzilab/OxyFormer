@@ -1445,3 +1445,46 @@ def test_hajek_constant_residual_gives_exact_zero_augmentation():
     w, plugin = an._normalised(np.ones(3), 3), np.array([0.08, 0.0, 0.0])            # phi^H is exactly the plug-in
     assert psi == float(np.sum(w * plugin))
     np.testing.assert_array_equal(u, w * (plugin - psi))
+
+
+# ---------------------------------------------------------------------------
+# round 3 (astra) improvements
+# ---------------------------------------------------------------------------
+
+def test_scorer_uses_the_exact_row_shift_mean_not_the_callers_rounded_figure():
+    """A 9-decimal delivered_shift 0.333333333 passed validation and became s_bar; the row shifts define it now."""
+    m, y = np.arange(9) < 3, np.zeros(9)
+    common = (np.ones(9), np.arange(9) % 2, np.arange(9).astype(str), {})
+    exact = ws.score_within_state_estimate('p', y, y, 0.1 * m, *common, 0.333333333, moved=m, delta=1.0)
+    assert exact['delivered_shift_mmhg'] == 1 / 3 and exact['one_step']['per_mmhg'] == 0.1
+    assert exact['one_step']['se_cluster_per_mmhg'] == 0.0
+    noisy = 0.1 * m + 1e-3 * np.arange(9)
+    rounded = ws.score_within_state_estimate('p', y, y, noisy, *common, 0.333333333, moved=m, delta=1.0)
+    precise = ws.score_within_state_estimate('p', y, y, noisy, *common, 1 / 3, moved=m, delta=1.0)
+    assert rounded['one_step'] == precise['one_step'] and rounded['hajek_one_step'] == precise['hajek_one_step']
+    with pytest.raises(ValueError, match='delivered shift differs'):
+        ws.score_within_state_estimate('p', y, y, noisy, *common, 0.3334, moved=m, delta=1.0)
+
+
+def test_permutation_draws_rebuild_the_exposure_balanced_folds():
+    """The folds sort counties by mean exposure; each null draw now builds them from its own exposures."""
+    data = synthetic_inputs(n_states=3, counties_per_state=8, tracts=4, seed=5)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g],
+                              combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]))
+    a_null, _ = ws.permute_within_state(data.a, data.moved, data.states, ws.NULL_SEED)
+    target = np.asarray(data.target, bool)
+    expected = ws.balanced_county_fold_ids(data.counties, data.states, a_null, 5)[target]
+    np.testing.assert_array_equal(out['null'].fold_ids, expected)
+    assert not np.array_equal(out['fits'].fold_ids, expected)                    # the observed folds differ
+
+
+def test_null_label_is_reserved_only_when_the_null_runs():
+    data = synthetic_inputs(n_states=3, counties_per_state=6, tracts=4)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    combos = [(ws.NULL_LABEL, 'A6-Q', 'A7-g')]
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos)
+    assert ws.NULL_LABEL in out['results'] and out['null'] is None
+    with pytest.raises(ValueError, match='label'):
+        ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
+                            null_learners=([q], [g]))

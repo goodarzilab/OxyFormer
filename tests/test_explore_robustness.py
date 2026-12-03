@@ -971,3 +971,14 @@ def test_cv_tmle_solves_the_stable_logistic_score_at_a_tiny_clip():
     kappa = slope(root) / (0.5 * (slope(a + root) + slope(b + root)))
     assert res['linearisation_factor'] == pytest.approx(kappa, rel=1e-9)
     assert res['inference_withheld_reason'] is None
+
+
+def test_rv_alpha_is_zero_for_a_validated_zero_variance_null():
+    """sigma2 = 0 made S = 0 and rv_orth None, so a validated exact null [0, 0] was 'withheld' instead of 0.0."""
+    r_a = np.array([0.8, 1.2])
+    kw = dict(estimate_per_mmhg=0.0, delivered_shift=1.0, ci95_per_mmhg=[0.0, 0.0])
+    res = rb.compute_dml_ovb_bounds([1.0, 1.0], [1.0, 1.0], r_a, r_a + 0.5, ratio_gate_passed=True, **kw)
+    assert res['sigma2'] == 0.0 and res['nu2_orth'] > 0 and res['dml_rv_q1_orth'] is None
+    assert res['rv_q1_alpha'] == 0.0 and res['rv_q1_alpha_case'] == 'interval_crosses_zero'
+    failed = rb.compute_dml_ovb_bounds([1.0, 1.0], [1.0, 1.0], r_a, r_a + 0.5, ratio_gate_passed=False, **kw)
+    assert failed['rv_q1_alpha'] is None and failed['rv_q1_alpha_case'] == 'withheld'        # unvalidated: none

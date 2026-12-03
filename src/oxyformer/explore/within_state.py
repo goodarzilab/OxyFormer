@@ -1240,13 +1240,16 @@ def score_within_state_estimate(
     require((moved is None) == (delta is None), 'moved and delta are supplied together')
     if moved is None:
         shift_per_row = np.full(n, float(delivered_shift))
+        s_bar = float(delivered_shift)
     else:
         moved = np.asarray(moved, dtype=bool)
         require(moved.shape == (n,) and np.isfinite(delta) and delta > 0, 'moved or delta is invalid')
         shift_per_row = np.where(moved, float(delta), 0.0)
-        require(abs(float(shift_per_row.mean()) - delivered_shift) <= 1e-9 * max(1.0, delivered_shift),
+        # The row shifts define s_bar (their exact mean, rounded once); the caller's figure is only checked, so a
+        # rounded delivered_shift (e.g. 0.333333333) can never break an exactly proportional shift.
+        s_bar = exact_delivered_shift(delta, int(moved.sum()), n)
+        require(abs(s_bar - delivered_shift) <= 1e-9 * max(1.0, delivered_shift),
                 'delivered shift differs from delta * mean(moved)')
-    s_bar = float(delivered_shift)
     plugin = mu_d - mu_a
     correction = (r_a - 1.0) * (y - mu_a)
     eif = plugin + correction
@@ -1343,6 +1346,12 @@ def score_within_state_estimate(
                             inference=inf_hajek, **ses('se_fixed_dose_', inf_hajek_fixed, per_mmhg),
                             inference_fixed_dose=inf_hajek_fixed, **state_hajek),
         per_fold=per_fold, flag_stratified_descriptive=strata)
+
+
+def exact_delivered_shift(delta: float, n_movers: int, n: int) -> float:
+    """``delta * n_movers / n`` in exact rationals, rounded once (``1.5 * 1 / 5`` is exactly ``0.3``)."""
+    require(n > 0 and 0 <= n_movers <= n, 'invalid mover count')
+    return float(Fraction(float(delta)) * int(n_movers) / int(n))
 
 
 def _exact_proportional(phi: np.ndarray, shifts: np.ndarray, beta: float,
@@ -1471,7 +1480,8 @@ def run_within_state(
     require(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
     labels = [label for label, _, _ in combos]
     require(len(set(labels)) == len(labels), f'duplicate combination labels {labels}')
-    require(NULL_LABEL not in labels, f'a combination may not be labelled {NULL_LABEL!r}')
+    require(null_learners is None or NULL_LABEL not in labels,
+            f'a combination may not be labelled {NULL_LABEL!r} when the permutation null is run')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
     require(len(inf_states) == len(data.a), 'inference_states is misaligned')
     # Boolean masks first: a 0/1 float target cannot index, and a 0/1 int one would index rows 0 and 1.
@@ -1482,7 +1492,7 @@ def run_within_state(
     n_t = int(target.sum())
     n_m = int(moved[target].sum())
     require(n_m > 0, 'no movers among targets')
-    delivered = float(delta * n_m / n_t)
+    delivered = exact_delivered_shift(delta, n_m, n_t)          # the scorer's own s_bar, bitwise
     fits = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=q_learners,
                                          g_learners=g_learners, all_states=all_states, log=log)
     y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], inf_states[target]
@@ -1514,10 +1524,13 @@ def run_within_state(
             a_null, moved_null = permute_within_state(data.a, data.moved, data.states, seed_k)
             null_data = WithinStateInputs(ids=data.ids, a=a_null, y=data.y, X=data.X, counties=data.counties,
                                           states=data.states, target=data.target, moved=moved_null)
-            fit_k = fit_cross_fitted_within_state(null_data, splits, delta=delta,
+            # The folds are exposure-balanced: each draw rebuilds them from its own exposures, exactly as the
+            # observed statistic built its folds from the observed ones.
+            splits_k = make_balanced_county_folds(data.counties, data.states, a_null, n_splits)
+            fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1],
                                                   g_learners=ng if k == 0 else ng[:1], all_states=all_states, log=log)
-            d_k = float(delta * int(moved_null[target].sum()) / int(target.sum()))   # as `delivered`, bitwise
+            d_k = exact_delivered_shift(delta, int(moved_null[target].sum()), n_t)   # as `delivered`, bitwise
             score_k = score_within_state_estimate(
                 NULL_LABEL, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], fit_k.r_a[gn], fit_k.fold_ids, c_t, county_locs,
                 d_k, flags, moved=moved_null[target], delta=delta, states=s_t)

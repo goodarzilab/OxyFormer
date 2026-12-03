@@ -96,6 +96,7 @@ from importlib import import_module
 import inspect
 import json
 import math
+import numbers
 from pathlib import Path
 import re
 from typing import Any, Literal
@@ -599,6 +600,11 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
     """
     spec = validate_peru_endes_spec(spec)
     _check(bool(modules_by_year), 'peru_endes: no survey years supplied')
+    # Integer year keys before sorting or comparing: 2024, '2024' and '2024.0' are one year (two spellings raise).
+    raw_years = list(modules_by_year)
+    canonical = [int(y) for y in _canonical_years(raw_years, 'peru_endes survey years')]
+    _check(len(set(canonical)) == len(canonical), f'peru_endes: survey years repeat after normalisation: {raw_years}')
+    modules_by_year = {year: modules_by_year[raw] for year, raw in zip(canonical, raw_years)}
     # Requested covariates per module: immutable and never rebound inside the year loop.
     child_covariates = tuple(c for c in spec.covariates if c in PERU_CHILD_COVARIATES)
     household_covariates = tuple(c for c in spec.covariates if c in PERU_HOUSEHOLD_COVARIATES)
@@ -2051,7 +2057,9 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     Returns the sorted kept positions and ``pi`` for every row, plus a design summary when
     ``with_design`` (including the exact probabilities ``pi_i = pi_numerators[i] / pi_denominator``).
     """
-    _check(type(cap) is int and cap >= 1, 'cap must be a positive integer')
+    _check(isinstance(cap, numbers.Integral) and not isinstance(cap, (bool, np.bool_)) and int(cap) >= 1,
+           'cap must be a positive integer')
+    cap = int(cap)                                  # np.int64(3), IntEnum, ...: one plain int from here on
     ids = np.asarray(ids)
     w = np.asarray(weights, dtype=np.float64)
     _check(w.shape == ids.shape and np.isfinite(w).all() and (w >= 0).all(), 'PPS weights are invalid')
@@ -2326,7 +2334,8 @@ def run_anchor(
     _check(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
     labels = [label for label, _, _ in combos]
     _check(len(set(labels)) == len(labels), f'duplicate combination labels {labels}')
-    _check(ANCHOR_NULL_LABEL not in labels, f'a combination may not be labelled {ANCHOR_NULL_LABEL!r}')
+    _check(null_learners is None or ANCHOR_NULL_LABEL not in labels,
+           f'a combination may not be labelled {ANCHOR_NULL_LABEL!r} when the permutation null is run')
     q_routed = route_q_learners(data.outcome_kind, q_learners)
     ws_data = data.to_within_state()
     splits = make_balanced_county_folds(ws_data.counties, ws_data.states, ws_data.a, n_splits)
@@ -2380,9 +2389,12 @@ def run_anchor(
             a_null, moved_null = permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties,
                                                                 ws_data.states, seed_k, exposure_units=units)
             null_data = replace(ws_data, a=a_null, moved=moved_null)
-            fit_k = fit_cross_fitted_within_state(null_data, splits, delta=delta, q_learners=nq if k == 0 else nq[:1],
-                                                  g_learners=[], all_states=all_strata, log=log)
-            rw_k, rwd_k, platt_k = _scheme_g_fits(null_data, splits, delta, ng[:1], schemes, all_strata)
+            # Exposure-balanced folds: rebuilt from each draw's exposures, as the observed folds were.
+            splits_k = make_balanced_county_folds(ws_data.counties, ws_data.states, a_null, n_splits)
+            fit_k = fit_cross_fitted_within_state(null_data, splits_k, delta=delta,
+                                                  q_learners=nq if k == 0 else nq[:1], g_learners=[],
+                                                  all_states=all_strata, log=log)
+            rw_k, rwd_k, platt_k = _scheme_g_fits(null_data, splits_k, delta, ng[:1], schemes, all_strata)
             seeds.append(seed_k)
             if k == 0:
                 null, null_r_w, null_r_w_d, null_platt = fit_k, rw_k, rwd_k, platt_k

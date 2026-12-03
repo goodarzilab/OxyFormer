@@ -2613,3 +2613,61 @@ def test_run_anchor_null_reuse_requires_the_same_learner_objects():
                          null_learners=([replace(q)], [replace(g)]))
     for scheme in ('equal_cluster', 'equal_unit'):
         assert twin['null_distribution'][scheme]['observed_label'] == 'null_learners_on_unpermuted_data'
+
+
+# ---------------------------------------------------------------------------
+# round 3 (astra) improvements
+# ---------------------------------------------------------------------------
+
+def test_pps_cap_accepts_any_integral_type():
+    from enum import IntEnum
+
+    class Cap(IntEnum):
+        THREE = 3
+
+    ids, w = np.asarray([f'r{i}' for i in range(8)]), np.linspace(1.0, 2.0, 8)
+    keep, pi = an.weighted_deterministic_subsample_idx(ids, w, 3, 's')
+    for cap in (np.int64(3), np.int32(3), Cap.THREE):
+        k, p = an.weighted_deterministic_subsample_idx(ids, w, cap, 's')
+        np.testing.assert_array_equal(k, keep)
+        np.testing.assert_array_equal(p, pi)
+    for bad in (True, np.bool_(True), 3.0, np.float64(3.0), '3', 0, np.int64(-1)):
+        with pytest.raises(ValueError, match='positive integer'):
+            an.weighted_deterministic_subsample_idx(ids, w, bad, 's')
+
+
+def test_peru_year_keys_are_canonical_integers():
+    """{2023: ..., '2024': ...} could not be sorted (TypeError) and '2024.0' became a year '2024.0'."""
+    reference = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024)})
+    for keys in ((2023, '2024'), ('2023.0', 2024.0), (np.int64(2023), ' 2024 ')):
+        frame = an.load_peru_endes_frame({keys[0]: peru_modules(2023), keys[1]: peru_modules(2024)})
+        assert list(frame.ids) == list(reference.ids) and list(frame.clusters) == list(reference.clusters)
+        assert list(frame.exposure_units) == list(reference.exposure_units)
+        assert sorted(frame.audit['years']) == [2023, 2024]
+    with pytest.raises(ValueError, match='repeat'):
+        an.load_peru_endes_frame({2024: peru_modules(2024), '2024': peru_modules(2024)})
+
+
+def test_run_anchor_permutation_draws_rebuild_the_exposure_balanced_folds():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    out = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]))
+    ws_data = data.to_within_state()
+    a_null, _ = an.permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties, ws_data.states,
+                                                  an.NULL_SEED)
+    expected = ws.balanced_county_fold_ids(ws_data.counties, ws_data.states, a_null, 5)[ws_data.target]
+    np.testing.assert_array_equal(out['null'].fold_ids, expected)
+    assert not np.array_equal(out['fits'].fold_ids, expected)
+
+
+def test_anchor_null_label_is_reserved_only_when_the_null_runs():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    combos = [(an.ANCHOR_NULL_LABEL, 'A6-Q', 'A7-g')]
+    out = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos)
+    assert all(an.ANCHOR_NULL_LABEL in out['results'][scheme] for scheme in ('equal_cluster', 'equal_unit'))
+    with pytest.raises(ValueError, match='label'):
+        an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
