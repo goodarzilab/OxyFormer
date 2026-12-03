@@ -200,7 +200,10 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     empirical SD, the failure upper bound and the interval calibration gate
     (``interval_calibration``: ``mean(crit * se) / (Z95 * emp_sd)`` in ``[0.90, 1.15]`` and
     ``max(crit) < 20`` over usable repetitions, :data:`INTERVAL_CALIBRATION_GATE`), which
-    fails on any tail explosion of the critical value that SE/SD cannot see.
+    fails on any tail explosion of the critical value that SE/SD cannot see. An exact run (zero
+    empirical SD and zero mean SE, e.g. a zero-noise linear shift) has SE/SD and half-width
+    ratio 1 by definition, and ``|bias| / SD`` 0 when every estimate equals ``psi_true``
+    (``inf`` otherwise).
     ``|bias| / SD`` above 0.10 misses the target; above 0.20 it turns a passing verdict into
     ``INVESTIGATE``. Fewer than ``min_reps`` repetitions give ``INSUFFICIENT_REPS``.
     """
@@ -217,10 +220,18 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     rejected = sum(abs(e) > c * s for e, s, c, _ in usable)
     emp_sd = float(np.std(est, ddof=1)) if n_ok > 1 else float('nan')
     sd_ok = np.isfinite(emp_sd) and emp_sd > 0
+    mean_se = float(np.mean([u[1] for u in usable])) if n_ok else float('nan')
     bias_sd = float(abs(est.mean() - psi) / emp_sd) if sd_ok else float('nan')
-    se_sd = float(np.mean([u[1] for u in usable]) / emp_sd) if sd_ok else float('nan')
+    se_sd = float(mean_se / emp_sd) if sd_ok else float('nan')
     crits = np.asarray([u[2] for u in usable])
     halfwidth = float(np.mean([u[1] * u[2] for u in usable]) / (Z95 * emp_sd)) if sd_ok else float('nan')
+    if n_ok > 1 and bool(np.all(est == est[0])) and mean_se == 0.0:
+        # An exact run: identical estimates (zero spread; np.std of equal nonzero floats can round to ~1e-17)
+        # and zero-width intervals. SE and half-width are exactly calibrated to the zero spread; bias is 0
+        # when every estimate equals psi_true.
+        emp_sd = 0.0
+        se_sd = halfwidth = 1.0
+        bias_sd = 0.0 if bool(np.all(est == psi)) else float('inf')
     max_crit = float(crits.max()) if n_ok else float('nan')
     ic = INTERVAL_CALIBRATION_GATE
     cov_lb, _ = clopper_pearson_one_sided(covered, n_total)
@@ -235,7 +246,7 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
                  interval_calibration=bool(ic['mean_halfwidth_over_z_sd_range'][0] <= halfwidth
                                            <= ic['mean_halfwidth_over_z_sd_range'][1]
                                            and max_crit < ic['max_t_crit_below']))
-    bias_status = ('undefined' if not np.isfinite(bias_sd) else 'on_target' if bias_sd <= g['abs_bias_over_sd_target']
+    bias_status = ('undefined' if np.isnan(bias_sd) else 'on_target' if bias_sd <= g['abs_bias_over_sd_target']
                    else 'above_target' if bias_sd <= g['abs_bias_over_sd_investigate_above'] else 'investigate')
     if n_total < min_reps:
         verdict = 'INSUFFICIENT_REPS'

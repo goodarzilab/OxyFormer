@@ -35,6 +35,14 @@ def call_cv(v, **kwargs):
     return rb.cv_tmle_confirmation(v['y'], v['mu_a'], v['mu_d'], v['r_a'], v['r_d'], **kwargs)
 
 
+def linearised_scores(f, v, q, likelihood):
+    """Independent reference: (mu_d* - y) + kappa_r r_a (y - mu_a*), kappa_r = E_q[r_d mu_d*'] / E_q[r_a^2 mu_a*']."""
+    fa, fd = np.asarray(f.mu_a), np.asarray(f.mu_d)
+    da, dd = (np.ones_like(fa), np.ones_like(fd)) if likelihood == 'identity' else (fa * (1 - fa), fd * (1 - fd))
+    kappa_r = (q @ (v['r_d'] * dd)) / (q @ (v['r_a'] ** 2 * da))
+    return fd - v['y'] + kappa_r * v['r_a'] * (v['y'] - fa), kappa_r
+
+
 # ---------------------------------------------------------------------------
 # cv_tmle_confirmation
 # ---------------------------------------------------------------------------
@@ -52,7 +60,9 @@ def test_cv_tmle_is_fit_fluctuation_with_exact_cluster_and_state_inference(binar
     one = np.mean((v['mu_d'] - v['mu_a']) + (v['r_a'] - 1.0) * (v['y'] - v['mu_a']))
     assert res['one_step_per_mmhg'] == pytest.approx(one / delivered, rel=1e-12)
     assert res['abs_diff_per_mmhg'] == pytest.approx(abs(f.value - one) / delivered, rel=1e-10)
-    u = (np.asarray(f.scores) - f.value) / n / delivered          # q (score - value) per mmHg
+    scores, kappa_r = linearised_scores(f, v, np.full(n, 1.0 / n), lik)
+    assert res['linearisation_factor'] == pytest.approx(kappa_r, rel=1e-12) and kappa_r != pytest.approx(1.0)
+    u = (scores - f.value) / n / delivered                         # q (score - value) per mmHg
     assert abs(u.sum()) < 1e-12
     _, inverse = np.unique(v['clusters'], return_inverse=True)
     U = np.bincount(inverse, weights=u)
@@ -138,7 +148,7 @@ def test_cv_tmle_row_shifts_give_the_ratio_estimand_and_its_influence():
     f = fit_fluctuation(v['mu_a'], v['mu_d'], v['r_a'], v['r_d'], v['y'], w, 'identity')
     beta = f.value / s_bar
     assert res['cv_tmle_per_mmhg'] == pytest.approx(beta, rel=1e-12)
-    u = q * (np.asarray(f.scores) - beta * s) / s_bar
+    u = q * (linearised_scores(f, v, q, 'identity')[0] - beta * s) / s_bar
     _, inverse = np.unique(v['clusters'], return_inverse=True)
     assert res['se_cluster_per_mmhg'] == pytest.approx(np.sqrt(np.sum(np.bincount(inverse, weights=u) ** 2)),
                                                        rel=1e-9)
@@ -791,3 +801,29 @@ def test_dml_plug_in_rv_is_withheld_when_nu2_orth_is_nonpositive_even_if_the_gat
     with_ci = rb.compute_dml_ovb_bounds([1.0, 1.0], [0.0, 0.0], [2.0, 2.0], [2.0, 2.0], estimate_per_mmhg=1.0,
                                         delivered_shift=1.0, ratio_gate_passed=True, ci95_per_mmhg=[0.5, 1.5])
     assert with_ci['dml_rv_q1_plug'] is None and with_ci['rv_q1_alpha'] is None
+
+
+@pytest.mark.parametrize('likelihood', ['identity', 'logistic'])
+def test_cv_tmle_influence_is_the_exact_linearisation_of_the_targeted_estimator(likelihood):
+    """Review round 3 counterexample (terra): the epsilon-estimation factor was missing (SE 0.7071, exact 0.3536)."""
+    res = rb.cv_tmle_confirmation([0.0, 2.0], [0.0, 0.0], [0.0, 0.0], [2.0, 2.0], [1.0, 1.0], delivered_shift=1.0,
+                                  clusters=['a', 'b'])
+    assert res['psi'] == pytest.approx(-0.5) and res['linearisation_factor'] == pytest.approx(0.25)
+    assert res['se_cluster_per_mmhg'] == pytest.approx(np.sqrt(0.125), rel=1e-12)
+    # Generic data: every row's influence equals w_i dpsi/dw_i by central differences (one cluster per row).
+    v = nuisances(seed=41, n=60, binary=likelihood == 'logistic')
+    n = len(v['y'])
+    w = v['rng'].uniform(0.5, 2.0, n)
+    rows = np.arange(n)
+    base = call_cv(v, delivered_shift=1.0, weights=w, likelihood=likelihood, clusters=rows)
+    infl = np.empty(n)
+    for i in range(n):
+        up, down = w.copy(), w.copy()
+        up[i], down[i] = w[i] * 1.0001, w[i] * 0.9999
+        infl[i] = (call_cv(v, delivered_shift=1.0, weights=up, likelihood=likelihood)['psi']
+                   - call_cv(v, delivered_shift=1.0, weights=down, likelihood=likelihood)['psi']) / 2e-4
+    assert base['se_cluster_per_mmhg'] == pytest.approx(np.sqrt(np.sum(infl ** 2)), rel=1e-5)
+    blocks = rows % 7                                                  # and for any clustering of the rows
+    grouped = call_cv(v, delivered_shift=1.0, weights=w, likelihood=likelihood, clusters=blocks)
+    assert grouped['se_cluster_per_mmhg'] == pytest.approx(
+        np.sqrt(np.sum(np.bincount(blocks, weights=infl) ** 2)), rel=1e-5)

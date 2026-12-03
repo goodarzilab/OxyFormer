@@ -2076,6 +2076,45 @@ def test_default_equal_cluster_weights_count_each_physical_psu_once():
     assert gate['weighted_mean_r_a'] == pytest.approx(float(w_psu @ run['r_a']['equal_cluster']['A7-g']) / w_psu.sum())
 
 
+def test_pps_cluster_floor_is_an_exact_design_with_exact_group_masses():
+    """Review round 3 counterexample: the post-hoc swap distorted pi; the floor is now fixed before the draw."""
+    ids = np.asarray(['a1', 'a2', 'a3', 'b', 'c'])
+    w = np.asarray([100.0, 100.0, 100.0, 10.0, 10.0])
+    groups = np.asarray(['A', 'A', 'A', 'B', 'C'])
+    keep, pi, certainty = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt='s', groups=groups,
+                                                                  min_groups=3, with_forced=True)
+    np.testing.assert_allclose(pi, [1 / 3, 1 / 3, 1 / 3, 1.0, 1.0], rtol=1e-12)
+    assert len(keep) == 3 and set(groups[keep]) == {'A', 'B', 'C'} and set(certainty) <= set(keep)
+    masses = {g: sum(w[i] / pi[i] for i in keep if groups[i] == g) for g in 'ABC'}
+    assert masses == {'A': pytest.approx(300.0), 'B': pytest.approx(10.0), 'C': pytest.approx(10.0)}
+    # Exactness: under the hashed start and frame order, every row's inclusion frequency is its pi.
+    rng = np.random.default_rng(3)
+    sizes = [12, 9, 8, 6, 1]
+    labels = np.concatenate([[f'G{j}'] * s for j, s in enumerate(sizes)])
+    ids2 = np.asarray([f'r{i:02d}' for i in range(len(labels))])
+    w2 = rng.uniform(0.5, 3.0, len(labels))
+    w2[labels == 'G4'] = 0.05                                          # a one-row, low-mass cluster
+    w2[labels == 'G3'] *= 0.02
+    _, pi2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt='x', groups=labels, min_groups=4)
+    assert pi2.sum() == pytest.approx(6.0) and (pi2 > 0).all() and (pi2 <= 1.0).all()
+    hits, mass = np.zeros(len(labels)), {g: 0.0 for g in set(labels)}
+    n_rep = 3000
+    for rep in range(n_rep):
+        k2, p2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt=f'rep{rep}', groups=labels,
+                                                         min_groups=4)
+        np.testing.assert_allclose(p2, pi2, rtol=1e-12)               # the design never depends on the draw
+        assert len(k2) == 6 and len(set(labels[k2])) >= 4
+        hits[k2] += 1
+        for i in k2:
+            mass[labels[i]] += w2[i] / p2[i] / n_rep
+    assert np.max(np.abs(hits / n_rep - pi2)) < 0.04
+    for g in set(labels):                                               # E[HT mass] = the cluster's weight
+        if pi2[labels == g].sum() >= 0.5:                               # (rarely drawn clusters: too noisy)
+            assert mass[g] == pytest.approx(w2[labels == g].sum(), rel=0.08)
+    plain = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt='x')[1]
+    assert not np.allclose(plain, pi2)                                  # without the floor: min(1, c w)
+
+
 def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
     """Review round 2 counterexample (terra): 7,500 'a' + 7,500 'b' + one 'c' (weight 0.1) at the 15,000 cap."""
     n = 15_001
@@ -2087,31 +2126,35 @@ def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
     misses = [s for s in range(12) if 'c' not in set(clusters[an.weighted_deterministic_subsample_idx(
         ids, w, cap=cap, salt=f's{s}')[0]])]
     assert misses                                           # without the floor the draw usually drops 'c'
-    for s in misses[:3]:
-        keep, pi, forced = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}', groups=clusters,
-                                                                   min_groups=3, with_forced=True)
-        assert len(keep) == cap and set(clusters[keep]) == {'a', 'b', 'c'}
-        assert forced.tolist() == [n - 1] and pi[n - 1] == 1.0
-        plain = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}')[0]
-        assert len(set(plain) - set(keep)) == 1 and set(keep) - set(plain) == {n - 1}   # one swap, nothing else
-    # Already 3 clusters, or a fold without 3 clusters: the floor changes nothing.
-    hit = next(s for s in range(12) if s not in misses) if len(misses) < 12 else None
-    if hit is not None:
-        np.testing.assert_array_equal(
-            an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{hit}', groups=clusters, min_groups=3)[0],
-            an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{hit}')[0])
+    for s in misses[:2]:
+        keep, pi, certainty = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}',
+                                                                      groups=clusters, min_groups=3, with_forced=True)
+        assert len(keep) == cap and set(clusters[keep]) == {'a', 'b', 'c'} and certainty.tolist() == [n - 1]
+        assert pi[n - 1] == 1.0 and np.allclose(pi[:-1], (cap - 1) / (n - 1), rtol=1e-12)   # exact everywhere
+        assert w[n - 1] / pi[n - 1] == pytest.approx(0.1)
+    # A fold with only two clusters: the floor is inactive and the draw is plain exact PPS.
     two = np.where(clusters == 'c', 'b', clusters)
-    np.testing.assert_array_equal(
-        an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0', groups=two, min_groups=3)[0],
-        an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0')[0])
+    _, pi_two = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0', groups=two, min_groups=3)
+    np.testing.assert_allclose(pi_two, an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0')[1])
     # End to end: the capped weighted origin fit no longer fails "fewer clusters than inner folds".
     rng = np.random.default_rng(1)
     F0 = rng.normal(size=(n, 2))
-    seed = next(sd for sd in range(40)      # a seed whose unfloored draw (salt 'a7-v2-<seed>') drops 'c'
-                if 'c' not in set(clusters[an.weighted_deterministic_subsample_idx(ids, w, cap=cap,
-                                                                                   salt=f'a7-v2-{sd}')[0]]))
     ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:20], clusters, w,
-                                                          lambda s: LogisticRegression(max_iter=300), seed=seed,
+                                                          lambda s: LogisticRegression(max_iter=300), seed=0,
                                                           ids=ids, cap=cap)
-    assert diag['n_forced_clusters'] == 1 and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
+    assert diag['n_certainty_clusters'] == 1 and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
     assert diag['cap_sampling'] == 'weighted_pps_systematic' and np.isfinite(ratio).all() and (ratio > 0).all()
+
+
+def test_colombia_missing_residence_codes_are_unmatched_not_a_type_error():
+    """Review round 3 counterexample: NaN CODPTORE or CODMUNRE raised TypeError (float + str) building the key."""
+    births, exposure = colombia_tables()
+    extra = births.iloc[[0, 0]].copy()
+    extra['CODPTORE'] = [np.nan, '05']
+    extra['CODMUNRE'] = ['001', None]
+    births = pd.concat([births, extra], ignore_index=True)
+    with pytest.raises(ValueError, match='unmatched or ambiguous'):
+        an.load_colombia_dane_frame(births, exposure)
+    frame = an.load_colombia_dane_frame(births, exposure, on_unmatched='drop')
+    assert frame.audit['excluded_unmatched_municipalities'] == {'25999': 1, '<missing>': 2}
+    assert list(frame.clusters) == ['05001', '05001', '11001', '11001']

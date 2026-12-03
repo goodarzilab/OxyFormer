@@ -181,9 +181,14 @@ def cv_tmle_confirmation(
     a constant binary Q) are clipped into ``[clip_eps, 1 - clip_eps]`` for targeting
     only and counted; interior predictions are never changed.
 
-    The per-mmHg EIF is ``u = q (score - beta s) / s_bar`` (see the module notes; without
-    ``row_shifts`` it is ``q (score - value) / delivered_shift``, the targeting module's
-    ``influence`` per mmHg). ``clusters`` give ``U_g = sum_{i in g} u_i`` cluster SEs;
+    Influence. ``score`` is the exact linearisation of this estimator with the nuisances held
+    fixed (implicit differentiation of the targeting moment), not ``fit_fluctuation``'s
+    plug-in EIF: ``score = (mu_d* - Y) + kappa_r r_a (Y - mu_a*)`` with
+    ``kappa_r = sum q r_d mu_d*' / sum q r_a^2 mu_a*'`` (``mu' = 1`` identity, ``mu (1 - mu)``
+    logistic; identity gives ``kappa_r = 1 + kappa``), reported as ``linearisation_factor``.
+    The per-mmHg influence is ``u = q (score - beta s) / s_bar`` (see the module notes; without
+    ``row_shifts`` it is ``q (score - value) / delivered_shift``). ``clusters`` give
+    ``U_g = sum_{i in g} u_i`` cluster SEs;
     ``states`` give ``CR1 + t`` intervals from ``within_state.compute_state_cluster_inference``
     on ``n u`` with design-based ``df`` (target weights and ``r_a``) and the cluster SE as floor.
     """
@@ -207,10 +212,12 @@ def cv_tmle_confirmation(
     fluct = fit_fluctuation(target_a, target_d, r_a, r_d, y, q, likelihood)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
-    u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
+    kappa_r, scores = _cv_tmle_linearisation(fluct, r_a, r_d, y, q, likelihood)
+    u = (q * (scores - fluct.value) - beta * q * (s - s_bar)) / s_bar
     se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
     return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True, **riesz_diagnostics(r_a, r_d, q),
+                linearisation_factor=kappa_r,
                 likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
                 psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
                 abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,
@@ -219,6 +226,25 @@ def cv_tmle_confirmation(
                 status=fluct.status, n_clipped_mu_a=n_clip_a, n_clipped_mu_d=n_clip_d,
                 se_cluster_per_mmhg=se, ci95_cluster_per_mmhg=ci, g_eff_cluster=g_eff, s_max_cluster=s_max,
                 state_cr1=state_cr1)
+
+
+def _cv_tmle_linearisation(fluct: Any, r_a: np.ndarray, r_d: np.ndarray, y: np.ndarray, q: np.ndarray,
+                           likelihood: str) -> tuple[float, np.ndarray]:
+    """``kappa_r`` and the exact linearised scores of an ``r_d``-covariate fluctuation (nuisances fixed).
+
+    The targeted means are ``mu_a* = link^{-1}(link(mu_a) + eps r_a)`` and
+    ``mu_d* = link^{-1}(link(mu_d) + eps r_d)`` with ``eps`` solving ``sum q r_a (Y - mu_a*) = 0``, so
+    ``d eps = r_a (Y - mu_a*) / sum q r_a^2 mu_a*'`` and ``d value = (mu_d* - Y - value) + sum q r_d
+    mu_d*' d eps``. At a boundary optimum every active correction is zero and ``kappa_r = 1``.
+    """
+    factual, shifted = np.asarray(fluct.mu_a, dtype=np.float64), np.asarray(fluct.mu_d, dtype=np.float64)
+    if likelihood == 'identity':
+        d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
+    else:
+        d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
+    denominator = float(q @ (r_a ** 2 * d_factual))
+    kappa_r = float(q @ (r_d * d_shifted)) / denominator if denominator > 0 else 1.0
+    return kappa_r, shifted - y + kappa_r * r_a * (y - factual)
 
 
 def _targeted_inference(u: np.ndarray, beta: float, q: np.ndarray, r_a: np.ndarray, clusters: Any,

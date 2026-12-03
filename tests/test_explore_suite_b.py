@@ -245,3 +245,23 @@ def test_exact_zero_width_intervals_are_usable_not_failures_or_rejections():
     off = dict(recs[0], est=0.1)                                       # zero width but off the truth: misses
     assert sb._interval(off, 'state_cr1_t') is not None
     assert sb._interval(dict(recs[0], se=dict(state_cr1_t=-1e-9)), 'state_cr1_t') is None
+
+
+def test_an_exact_zero_variance_zero_width_run_passes():
+    """Review round 3 counterexample (terra): est == psi_true and se == 0 everywhere gave NaN SE/SD and FAIL."""
+    exact = [dict(status='ok', psi_true=0.0, est=0.0, se=dict(state_cr1_t=0.0), crit=dict(state_cr1_t=12.7))
+             for _ in range(1000)]
+    ev = sb.evaluate_release_gates(exact, scenario='SB1_null_spatial')
+    assert ev['emp_sd'] == 0.0 and ev['mean_se_over_sd'] == 1.0 and ev['mean_halfwidth_over_z_sd'] == 1.0
+    assert ev['abs_bias_over_sd'] == 0.0 and ev['bias_status'] == 'on_target' and ev['coverage'] == 1.0
+    assert all(ev['gates'].values()) and ev['verdict'] == 'PASS'
+    off = [dict(r, est=0.1, psi_true=0.1) for r in exact]                # exact at a nonzero truth: still PASS
+    assert sb.evaluate_release_gates(off, scenario='SB2_nonlinear_interact')['verdict'] == 'PASS'
+    wrong = [dict(r, est=0.1) for r in exact]                            # zero width around the wrong value
+    bad = sb.evaluate_release_gates(wrong, scenario='SB2_nonlinear_interact')
+    assert bad['coverage'] == 0.0 and bad['bias_status'] == 'investigate' and bad['verdict'] == 'FAIL'
+    tail = [dict(r, crit=dict(state_cr1_t=25.0)) for r in exact]         # the t-tail cap still binds
+    assert not sb.evaluate_release_gates(tail, scenario='SB1_null_spatial')['gates']['interval_calibration']
+    spread = [dict(r, est=e) for r, e in zip(exact, np.random.default_rng(0).normal(size=1000))]
+    spread_ev = sb.evaluate_release_gates(spread, scenario='SB1_null_spatial')
+    assert spread_ev['mean_se_over_sd'] == 0.0 and not spread_ev['gates']['se_over_sd']   # zero SE, real spread
