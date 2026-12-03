@@ -2191,3 +2191,21 @@ def test_colombia_missing_residence_codes_are_unmatched_not_a_type_error():
     frame = an.load_colombia_dane_frame(births, exposure, on_unmatched='drop')
     assert frame.audit['excluded_unmatched_municipalities'] == {'25999': 1, '<missing>': 2}
     assert list(frame.clusters) == ['05001', '05001', '11001', '11001']
+
+
+
+def test_pps_saturation_is_exact_and_never_zeroes_a_tiny_weight():
+    """Review round 5 counterexample (terra): 3 * 1 / (3 + 1e-20) rounds to 1.0, saturating every slot."""
+    keep, pi = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1e-20, 1.0, 1.0, 1.0], 3, 'test')
+    assert len(keep) == 3 and (pi > 0).all() and pi[0] == pytest.approx(1e-20, rel=1e-12)
+    assert pi.sum() == pytest.approx(3.0) and (pi <= 1.0).all()
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([1e-20, 1.0, 1.0, 1.0, 10.0]), 4),
+                               [1e-20, 1.0, 1.0, 1.0, 1.0], rtol=1e-12)            # 10 saturates; the rest stay free
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([5.0, 1.0, 1.0, 1.0]), 3), [1.0, 2 / 3, 2 / 3, 2 / 3])
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([1.0, 1.0, 1.0, 1.0]), 2), [0.5] * 4)   # k w == S: free
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([0.0, 2.0, 3.0]), 5), [0.0, 1.0, 1.0])
+    grouped = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1e-20, 1.0, 1.0, 1.0], 3, 'test',
+                                                      groups=['g1', 'g2', 'g3', 'g4'], min_groups=3)
+    assert len(grouped[0]) == 3 and (grouped[1] > 0).all()
+    with pytest.raises(ValueError, match='whole number'):
+        an._pps_inclusion(np.ones(4), 2.5)

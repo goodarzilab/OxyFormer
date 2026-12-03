@@ -90,10 +90,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from fractions import Fraction
 from hashlib import sha256
 from importlib import import_module
 import inspect
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any, Literal
@@ -1771,26 +1773,37 @@ def fit_weighted_platt_calibrated_origin(
     return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
-def _pps_inclusion(w: np.ndarray, budget: float) -> np.ndarray:
-    """``pi_i = min(1, c w_i)`` with ``sum pi = budget`` over the positive entries (iterative saturation)."""
+def _pps_inclusion(w: np.ndarray, budget: int) -> np.ndarray:
+    """``pi_i = min(1, c w_i)`` with ``sum pi = budget`` over the positive entries (iterative saturation).
+
+    Saturation is decided in exact rational arithmetic (``fractions.Fraction`` converts each
+    float64 weight exactly): with ``k`` slots left and free mass ``S``, a free row saturates iff
+    ``k w_i > S``, i.e. ``(k - 1) w_i > sum_{j != i} w_j``. Fewer than ``k`` rows can satisfy that in
+    one round, so while more free rows than slots remain at least one slot stays free and every
+    positive row ends with ``0 < pi_i <= 1``; float64 rounding of ``k w_i / S`` to 1.0 (e.g.
+    weights ``[1e-20, 1, 1, 1]`` with 3 slots) can never exhaust the slots and zero a row. A
+    budget of at least the number of positive rows gives every one of them ``pi = 1``.
+    """
+    w = np.asarray(w, dtype=np.float64)
     pi = np.zeros(len(w))
-    positive = w > 0
-    budget = min(float(budget), float(positive.sum()))
-    if budget <= 0:
+    free = np.flatnonzero(w > 0)
+    _check(float(budget) == int(budget), 'the PPS budget must be a whole number of slots')
+    k = min(int(budget), len(free))
+    if k <= 0:
         return pi
-    saturated = np.zeros(len(w), dtype=bool)
-    for _ in range(len(w) + 1):
-        free = positive & ~saturated
-        pi[saturated] = 1.0
-        remaining = budget - float(saturated.sum())
-        if not free.any() or remaining <= 0:
-            pi[free] = 0.0
+    if k == len(free):
+        pi[free] = 1.0
+        return pi
+    while True:
+        exact = sum(map(Fraction, w[free].tolist()), Fraction(0))
+        near = free[k * w[free] >= float(exact) * (1.0 - 1e-9)]          # float prefilter; the test is exact
+        saturate = [i for i in near.tolist() if k * Fraction(float(w[i])) > exact]
+        if not saturate:
             break
-        pi[free] = remaining * w[free] / w[free].sum()
-        over = free & (pi >= 1.0)
-        if not over.any():
-            break
-        saturated |= over
+        pi[saturate] = 1.0
+        free = np.setdiff1d(free, saturate)
+        k -= len(saturate)
+    pi[free] = np.minimum(k * w[free] / math.fsum(w[free].tolist()), 1.0)
     return pi
 
 

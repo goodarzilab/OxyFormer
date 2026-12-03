@@ -188,7 +188,9 @@ def cv_tmle_confirmation(
     logistic; identity gives ``kappa_r = 1 + kappa``), reported as ``linearisation_factor``.
     The per-mmHg influence is ``u = q (score - beta s) / s_bar`` (see the module notes; without
     ``row_shifts`` it is ``q (score - value) / delivered_shift``). ``clusters`` give
-    ``U_g = sum_{i in g} u_i`` cluster SEs;
+    ``U_g = sum_{i in g} u_i`` cluster SEs; when ``kappa_r`` is infinite (a logistic boundary
+    where the estimator is not differentiable) no linearisation-based SE, interval or state
+    block is reported (``None``, ``inference_withheld_reason='infinite_boundary_derivative'``);
     ``states`` give ``CR1 + t`` intervals from ``within_state.compute_state_cluster_inference``
     on ``n u`` with design-based ``df`` (target weights and ``r_a``) and the cluster SE as floor.
     """
@@ -213,14 +215,17 @@ def cv_tmle_confirmation(
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
     kappa_r, scores = _cv_tmle_linearisation(fluct, target_a, target_d, r_a, r_d, y, q, likelihood)
-    centred = np.zeros(n)                                         # zero-weight rows carry no influence
-    centred[q > 0] = q[q > 0] * (scores[q > 0] - fluct.value)
-    u = (centred - beta * q * (s - s_bar)) / s_bar
-    se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
+    withheld = None if np.isfinite(kappa_r) else 'infinite_boundary_derivative'
+    se = ci = g_eff = s_max = state_cr1 = None
+    if withheld is None:                       # an infinite derivative leaves no valid linearisation-based SE
+        centred = np.zeros(n)                                     # zero-weight rows carry no influence
+        centred[q > 0] = q[q > 0] * (scores[q > 0] - fluct.value)
+        u = (centred - beta * q * (s - s_bar)) / s_bar
+        se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
     return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True, **riesz_diagnostics(r_a, r_d, q),
                 linearisation_factor=kappa_r if np.isfinite(kappa_r) else None,
-                linearisation_boundary=fluct.status == 'boundary',
+                linearisation_boundary=fluct.status == 'boundary', inference_withheld_reason=withheld,
                 likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
                 psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
                 abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,

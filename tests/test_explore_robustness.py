@@ -864,8 +864,24 @@ def test_cv_tmle_boundary_limit_with_heterogeneous_ratio_rates():
         moved = rb.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=1.0, weights=w_h,
                                         likelihood='logistic')
         assert (moved['psi'] - base['psi']) / h == pytest.approx(expected - 1.0, rel=1e-3, abs=1e-3)
-    # Numerator decays more slowly: not differentiable towards row 2, yet the SE (weighted rows) stays finite.
+    # Numerator decays more slowly: not differentiable towards row 2, so no linearisation-based SE is reported.
     rough = rb.cv_tmle_confirmation(y, mu_a, mu_d, [2.0, 2.0, 1.0], [1.0, 3.0, 1.0], delivered_shift=1.0, weights=w,
-                                    likelihood='logistic', clusters=['a', 'b', 'c'])
-    assert rough['linearisation_factor'] is None and np.isfinite(rough['se_cluster_per_mmhg'])
+                                    likelihood='logistic', clusters=['a', 'b', 'c'], states=['s', 's', 't'])
+    assert rough['linearisation_factor'] is None and rough['se_cluster_per_mmhg'] is None
+    assert rough['state_cr1'] is None and rough['inference_withheld_reason'] == 'infinite_boundary_derivative'
     json.dumps(rough, allow_nan=False)
+
+
+
+def test_cv_tmle_withholds_inference_when_the_boundary_derivative_is_infinite():
+    """Review round 5 counterexample (terra): kappa_r = inf gave se_cluster 0.0 and a zero-width interval."""
+    kw = dict(delivered_shift=1.0, weights=[1.0, 0.0], likelihood='logistic', clusters=['a', 'b'], states=['s', 't'])
+    res = rb.cv_tmle_confirmation([0.0, 1.0], [0.5, 0.5], [0.5, 0.5], [1.0, 1.0], [0.5, 0.5], **kw)
+    assert res['status'] == 'boundary' and res['linearisation_factor'] is None
+    assert res['inference_withheld_reason'] == 'infinite_boundary_derivative'
+    assert res['se_cluster_per_mmhg'] is None and res['ci95_cluster_per_mmhg'] is None and res['state_cr1'] is None
+    assert res['g_eff_cluster'] is None and res['diff_over_se_cluster'] is None and np.isfinite(res['cv_tmle_per_mmhg'])
+    json.dumps(res, allow_nan=False)
+    finite = rb.cv_tmle_confirmation([0.0, 1.0], [0.5, 0.5], [0.5, 0.5], [1.0, 1.0], [1.0, 1.0], **kw)
+    assert finite['linearisation_factor'] == pytest.approx(1.0) and finite['inference_withheld_reason'] is None
+    assert finite['se_cluster_per_mmhg'] is not None and finite['state_cr1'] is not None
