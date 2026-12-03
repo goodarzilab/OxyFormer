@@ -827,3 +827,45 @@ def test_cv_tmle_influence_is_the_exact_linearisation_of_the_targeted_estimator(
     grouped = call_cv(v, delivered_shift=1.0, weights=w, likelihood=likelihood, clusters=blocks)
     assert grouped['se_cluster_per_mmhg'] == pytest.approx(
         np.sqrt(np.sum(np.bincount(blocks, weights=infl) ** 2)), rel=1e-5)
+
+
+
+@pytest.mark.parametrize('case', ['zero', 'one'])
+def test_cv_tmle_boundary_linearisation_uses_the_exact_logistic_limit(case):
+    """Review round 4 counterexample (terra): at eps = +-inf kappa_r must be the odds-ratio limit (16), not 1."""
+    mu_a, mu_d, y = ([0.2, 0.2], [0.8, 0.8], [0.0, 1.0]) if case == 'zero' else ([0.8, 0.8], [0.2, 0.2], [1.0, 0.0])
+    r = [1.0, 1.0]
+    res = rb.cv_tmle_confirmation(y, mu_a, mu_d, r, r, delivered_shift=1.0, weights=[1.0, 0.0], likelihood='logistic',
+                                  clusters=['a', 'b'])
+    assert res['status'] == 'boundary' and res['linearisation_boundary'] is True
+    assert res['linearisation_factor'] == pytest.approx(16.0)
+    q = np.asarray([1.0, 0.0])
+    f = fit_fluctuation(mu_a, mu_d, r, r, y, q, 'logistic')
+    kappa, scores = rb._cv_tmle_linearisation(f, np.asarray(mu_a), np.asarray(mu_d), np.asarray(r), np.asarray(r),
+                                              np.asarray(y), q, 'logistic')
+    np.testing.assert_allclose(scores, [0.0, 15.0 if case == 'zero' else -15.0], atol=1e-12)
+    h = 1e-6
+    moved = rb.cv_tmle_confirmation(y, mu_a, mu_d, r, r, delivered_shift=1.0, weights=[1.0 - h, h],
+                                    likelihood='logistic')
+    assert (moved['psi'] - res['psi']) / h == pytest.approx(scores[1] - scores[0], rel=1e-3)
+    json.dumps(res, allow_nan=False)
+
+
+def test_cv_tmle_boundary_limit_with_heterogeneous_ratio_rates():
+    """Terms decay like exp(eps r): only the smallest rates survive (rate tie: a ratio; else 0 or infinite)."""
+    y, mu_a, mu_d = np.asarray([0.0, 0.0, 1.0]), np.asarray([0.2, 0.3, 0.2]), np.asarray([0.5, 0.4, 0.5])
+    w = np.asarray([0.5, 0.5, 0.0])
+    h = 1e-6
+    w_h = np.asarray([0.5 * (1 - h), 0.5 * (1 - h), h])
+    for r_a, r_d, expected in (([1.0, 2.0, 1.0], [1.0, 3.0, 1.0], 4.0),      # tie at rate 1: odds(.5) / odds(.2)
+                               ([1.0, 2.0, 1.0], [2.0, 3.0, 1.0], 0.0)):     # numerator decays faster
+        base = rb.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=1.0, weights=w, likelihood='logistic')
+        assert base['status'] == 'boundary' and base['linearisation_factor'] == pytest.approx(expected)
+        moved = rb.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=1.0, weights=w_h,
+                                        likelihood='logistic')
+        assert (moved['psi'] - base['psi']) / h == pytest.approx(expected - 1.0, rel=1e-3, abs=1e-3)
+    # Numerator decays more slowly: not differentiable towards row 2, yet the SE (weighted rows) stays finite.
+    rough = rb.cv_tmle_confirmation(y, mu_a, mu_d, [2.0, 2.0, 1.0], [1.0, 3.0, 1.0], delivered_shift=1.0, weights=w,
+                                    likelihood='logistic', clusters=['a', 'b', 'c'])
+    assert rough['linearisation_factor'] is None and np.isfinite(rough['se_cluster_per_mmhg'])
+    json.dumps(rough, allow_nan=False)

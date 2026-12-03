@@ -1671,9 +1671,9 @@ def fit_weighted_platt_calibrated_origin(
     each keeps the residual design weight ``w_i / pi_i`` (constant unless a weight
     saturated ``pi_i = 1``; constant residual weights train the uniform path). When the
     training partition has at least ``inner_splits`` clusters, the design guarantees that many
-    in the draw (cluster-ordered frame plus, if needed, one-row certainty strata drawn within
-    the cluster with ``pi_i = w_i / W_g``), with every inclusion probability exact, so the cap
-    never makes an admissible fold fail ``fewer clusters than inner folds``. The inner
+    in the draw (cluster-ordered frame, cluster-level PPS or a two-stratum floor; see
+    :func:`weighted_deterministic_subsample_idx`), with every inclusion probability exact and
+    positive, so the cap never makes an admissible fold fail ``fewer clusters than inner folds``. The inner
     folds then split the original rows by cluster, before any resampling, and out-of-fold
     logits are taken on the original validation pairs; Platt scaling is fitted on them with
     the pair weights. Training (inner and final) depends on the classifier:
@@ -1710,12 +1710,12 @@ def fit_weighted_platt_calibrated_origin(
     sampling = None
     if cap is not None and len(F0) > cap:           # outcome-blind PPS cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
-        keep, pi, forced = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}',
+        keep, pi, design = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}',
                                                                 groups=clusters, min_groups=inner_splits,
-                                                                with_forced=True)
+                                                                with_design=True)
         w = np.where(pi > 0, w / np.where(pi > 0, pi, 1.0), 0.0)
         sampling = dict(cap_sampling='weighted_pps_systematic', n_candidates=int(len(F0)),
-                        n_saturated=int((pi[keep] >= 1.0).sum()), n_certainty_clusters=int(len(forced)),
+                        n_saturated=int((pi[keep] >= 1.0).sum()), cap_design=design['cap_design'],
                         n_clusters_kept=int(len(np.unique(clusters[keep]))))
         if np.allclose(w[keep] / w[keep].mean(), 1.0, rtol=0.0, atol=1e-9):
             *ratios, diag = fit_platt_calibrated_origin(
@@ -1798,33 +1798,57 @@ def _hash(salt: str, key: Any) -> str:
     return sha256(f'{salt}:{key}'.encode()).hexdigest()
 
 
+def _integer_quotas(masses: np.ndarray, sizes: np.ndarray, total: int, tie: np.ndarray) -> np.ndarray:
+    """Integer slots ``1 <= k_g <= sizes_g`` with ``sum k_g = total``, nearest to ``total * masses / sum masses``.
+
+    Floors of the proportional targets, clipped to the bounds, are then raised (largest remainder
+    first) or lowered (smallest remainder first) one slot at a time; ``tie`` breaks equal
+    remainders. Requires ``len(masses) <= total <= sum(sizes)``.
+    """
+    target = total * masses / masses.sum()
+    k = np.clip(np.floor(target), 1, sizes).astype(np.int64)
+    while k.sum() < total:
+        room = np.flatnonzero(k < sizes)
+        k[room[np.lexsort((tie[room], -(target[room] - k[room])))[0]]] += 1
+    while k.sum() > total:
+        spare = np.flatnonzero(k > 1)
+        k[spare[np.lexsort((tie[spare], target[spare] - k[spare]))[0]]] -= 1
+    return k
+
+
 def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt: str, *, groups: Any = None,
-                                         min_groups: int = 0, with_forced: bool = False) -> tuple[np.ndarray, ...]:
-    """Deterministic systematic PPS sample of ``cap`` rows with exact inclusion probabilities ``pi``.
+                                         min_groups: int = 0, with_design: bool = False) -> tuple[Any, ...]:
+    """Deterministic systematic PPS sample of ``cap`` rows with exact, positive inclusion probabilities ``pi``.
 
-    Outcome-blind: reads ids, target weights and (optionally) cluster labels only. Without
-    ``groups``: ``pi_i = min(1, c w_i)`` with ``c`` set (iteratively, for saturated rows) so
-    that ``sum pi = cap``; rows are ordered by ``sha256(salt:id)`` and selected by systematic
-    sampling from a start in ``[0, 1)`` that is itself a hash of ``salt``. Each row is drawn at
-    most once, exactly ``cap`` rows are drawn, the draw is reproducible, and under the random
-    start every row's inclusion probability is exactly its ``pi`` (so ``w_i / pi_i`` are exact
-    Horvitz-Thompson weights).
+    Outcome-blind: reads ids, target weights and (optionally) cluster labels only. Rows are
+    drawn by one systematic pass, from a start in ``[0, 1)`` that is a hash of ``salt``, over a
+    frame ordered by ``sha256(salt:...)`` keys; each row is drawn at most once, the draw is
+    reproducible, and under the random start every row's inclusion probability is exactly its
+    ``pi``, so ``w_i / pi_i`` are exact Horvitz-Thompson weights. ``pi`` itself depends only on
+    the weights and clusters (ties use unsalted label hashes), never on the salt, and every
+    positive-weight row has ``pi_i > 0``.
 
-    Cluster floor (audit C8 review). With ``groups`` (aligned with ``ids``) the frame is
-    ordered by cluster (clusters by ``sha256(salt:group:label)``, rows by id hash), so a
-    cluster whose inclusion mass ``Pi_g = sum_{i in g} pi_i`` is at least 1 always keeps a row.
-    With ``min_groups = k``, the design is fixed *before* the draw: if fewer than ``k`` clusters
-    have ``Pi_g >= 1`` (and the positive rows span ``>= k`` clusters with ``cap >= k``), the
-    largest-weight clusters below that mass (ties by label hash) become certainty strata with
-    exactly one row each, drawn within the cluster with ``pi_i = w_i / W_g`` (so ``w_i / pi_i =
-    W_g``, the cluster's exact mass), and the remaining ``cap - |certainty|`` slots go to exact
-    PPS ``pi_i = min(1, c w_i)`` on all other rows; this repeats until ``k`` clusters are
-    guaranteed. Every retained row therefore has an exact inclusion probability and at least
-    ``k`` distinct clusters are kept. (Only if ``cap`` leaves no slot beyond the certainty
-    clusters do the other rows get ``pi = 0``; impossible at the 15,000 cap with 3 inner folds.)
+    Without ``groups``: ``pi_i = min(1, c w_i)`` with ``sum pi = cap`` (iterative saturation),
+    frame ordered by row hash.
 
-    Returns the sorted kept positions and ``pi`` for every row, plus the kept rows of the
-    certainty clusters when ``with_forced``.
+    With ``groups`` the frame is cluster-ordered, so a cluster with ``Pi_g = sum_{i in g} pi_i >= 1``
+    always keeps a row. With ``min_groups = k`` (active when the positive rows span ``G >= k``
+    clusters and ``cap >= k``) the design guarantees ``k`` distinct clusters (audit C8 review):
+
+    * ordinary PPS when at least ``k`` clusters already have ``Pi_g >= 1``;
+    * ``cap == k`` (case A): cluster-level PPS of size ``k`` over all ``G`` clusters,
+      ``pi_g = min(1, c W_g)`` (``0 < pi_g <= 1``), and one row within each drawn cluster by
+      ``w_i / W_g``: ``pi_i = pi_g w_i / W_g``; each cluster block has mass ``<= 1``, so exactly ``k``
+      distinct clusters are drawn;
+    * ``cap > k`` (case B): two fixed strata. Stratum 1 holds the ``k`` largest-weight clusters
+      with ``cap_1 = min(cap - 1, max(k, round(cap W_1 / W)))`` slots (all ``cap`` when ``G == k``),
+      clamped to what the strata can hold, split into integer quotas ``1 <= k_g <= n_g`` near
+      ``cap_1 W_g / W_1`` and drawn by within-cluster PPS (``sum_{i in g} pi_i = k_g``, so each
+      cluster block keeps exactly ``k_g`` rows); stratum 2 (the other clusters) gets the remaining
+      ``cap_2 = cap - cap_1 >= 1`` slots by PPS ``min(1, c w_i)`` across its rows.
+
+    Returns the sorted kept positions and ``pi`` for every row, plus a design summary when
+    ``with_design``.
     """
     _check(type(cap) is int and cap >= 1, 'cap must be a positive integer')
     ids = np.asarray(ids)
@@ -1833,38 +1857,53 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     positive = w > 0
     _check(int(positive.sum()) >= cap, 'fewer positive-weight rows than the cap')
     row_hash = np.asarray([_hash(salt, oid) for oid in ids.tolist()])
-    in_certainty = np.zeros(len(w), dtype=bool)
-    k = 0
+    rows = np.flatnonzero(positive)
+    k, design, n_stratum1 = 0, 'pps', 0
     if groups is None:
         pi = _pps_inclusion(w, cap)
-        candidates_rows = np.flatnonzero(positive)
-        order = candidates_rows[np.argsort(row_hash[candidates_rows], kind='stable')]
+        order = rows[np.argsort(row_hash[rows], kind='stable')]
     else:
         labels = np.asarray(groups).astype(str)
         _check(labels.shape == ids.shape, 'PPS groups are misaligned with ids')
         names, codes = np.unique(labels, return_inverse=True)
         codes = codes.reshape(-1)
-        group_hash = np.asarray([_hash(salt, f'group:{g}') for g in names.tolist()])
+        frame_key = np.asarray([_hash(salt, f'group:{g}') for g in names.tolist()])
+        tie = np.asarray([sha256(f'group:{g}'.encode()).hexdigest() for g in names.tolist()])   # salt-free
         totals = np.bincount(codes[positive], weights=w[positive], minlength=len(names))
-        present = totals > 0
-        k = int(min_groups) if int(present.sum()) >= int(min_groups) and cap >= int(min_groups) else 0
-        certain = np.zeros(len(names), dtype=bool)
-        while True:
-            in_certainty = positive & certain[codes]
-            pi = np.zeros(len(w))
-            pi[in_certainty] = w[in_certainty] / totals[codes[in_certainty]]   # one row, within-cluster PPS
-            rest = positive & ~in_certainty
-            pi[rest] = _pps_inclusion(np.where(rest, w, 0.0), cap - int(certain.sum()))[rest]
-            mass = np.bincount(codes, weights=pi, minlength=len(names))
-            sure = present & ~certain & (mass >= 1.0 - 1e-9)
-            need = k - int(sure.sum()) - int(certain.sum())
-            if need <= 0:
-                break
-            pool = np.flatnonzero(present & ~certain & ~sure)
-            ranked = pool[np.lexsort((group_hash[pool], -totals[pool]))]        # largest mass first, then hash
-            certain[ranked[:need]] = True
-        rows = np.flatnonzero(positive)
-        order = rows[np.lexsort((row_hash[rows], group_hash[codes[rows]]))]    # cluster-ordered frame
+        sizes = np.bincount(codes[positive], minlength=len(names))
+        present = np.flatnonzero(totals > 0)
+        k = int(min_groups) if len(present) >= int(min_groups) and cap >= int(min_groups) else 0
+        pi = _pps_inclusion(w, cap)
+        stratum = np.zeros(len(names), dtype=np.int64)
+        if k and int((np.bincount(codes, weights=pi, minlength=len(names)) >= 1.0 - 1e-9).sum()) < k:
+            if cap == k:                                      # case A: cluster-level PPS, one row per drawn cluster
+                design = 'cluster_pps'
+                pi_g = _pps_inclusion(totals, k)
+                pi = np.where(positive, pi_g[codes] * w / np.where(totals[codes] > 0, totals[codes], 1.0), 0.0)
+            else:                                             # case B: k largest clusters with quotas + the rest
+                design = 'stratified_floor'
+                ranked = present[np.lexsort((tie[present], -totals[present]))]
+                first, rest = ranked[:k], ranked[k:]
+                n1, n2 = int(sizes[first].sum()), int(sizes[rest].sum())
+                if len(rest):
+                    share = int(round(cap * float(totals[first].sum()) / float(totals[present].sum())))
+                    cap_1 = min(cap - 1, max(k, share))
+                    cap_1 = int(min(max(cap_1, k, cap - n2), n1, cap - 1))
+                else:
+                    cap_1 = min(cap, n1)
+                quotas = _integer_quotas(totals[first], sizes[first], cap_1, tie[first])
+                pi = np.zeros(len(w))
+                for g, quota in zip(first.tolist(), quotas.tolist()):
+                    in_g = positive & (codes == g)
+                    pi[in_g] = _pps_inclusion(np.where(in_g, w, 0.0), quota)[in_g]
+                if len(rest):
+                    in_rest = positive & np.isin(codes, rest)
+                    pi[in_rest] = _pps_inclusion(np.where(in_rest, w, 0.0), cap - cap_1)[in_rest]
+                    stratum[rest] = 1
+                n_stratum1 = int(len(first))
+        # Frame: stratum, then cluster (salted), then row hash; every stratum-1 cluster and stratum 2 are blocks
+        # of integer mass, so each keeps exactly its slots, and every cluster's rows are contiguous.
+        order = rows[np.lexsort((row_hash[rows], frame_key[codes[rows]], stratum[codes[rows]]))]
     n_draw = int(round(float(pi[order].sum())))
     cumulative = np.cumsum(pi[order])
     start = int(_hash(salt, 'systematic-start')[:13], 16) / float(16 ** 13)
@@ -1873,9 +1912,10 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     keep = np.sort(np.unique(order[picks]))
     if k:
         _check(len(np.unique(labels[keep])) >= k, 'PPS cluster floor failed: fewer than min_groups clusters kept')
-    if not with_forced:
+    _check(bool((pi[positive] > 0).all()), 'a positive-weight row received inclusion probability 0')
+    if not with_design:
         return keep, pi
-    return keep, pi, np.asarray([i for i in keep.tolist() if in_certainty[i]], dtype=np.int64)
+    return keep, pi, dict(cap_design=design, min_groups_enforced=k, n_stratum1_clusters=n_stratum1)
 
 
 def fit_weighted_g_cross_fit(

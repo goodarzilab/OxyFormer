@@ -178,6 +178,37 @@ def fit_fluctuation(mu_a, mu_d, r_a, r_d, outcomes, weights, likelihood, *,
                        iterations, status)
 
 
+def logistic_boundary_ratio(num_coef, num_base, num_rate, den_coef, den_base, den_rate, direction):
+    """Exact limit of ``sum c p_i'(eps) / sum c' p_j'(eps)`` as ``eps -> direction * inf`` (logistic).
+
+    Each term is ``p(eps) = expit(logit(base) + eps * rate)`` with ``rate > 0`` and
+    ``p' = p (1 - p)``. As ``eps -> -inf``, ``p (1 - p) ~ odds(base) exp(eps rate)``; as
+    ``eps -> +inf``, ``~ exp(-eps rate) / odds(base)``. Only the terms with the smallest rate
+    survive: the limit is ``sum_{rate = m} c t / sum_{rate = m'} c' t'`` when the two smallest
+    rates agree (``t = odds`` or ``1 / odds``), ``0`` when the numerator decays faster and
+    ``inf`` when it decays more slowly. Terms with a zero coefficient or rate are ignored;
+    an empty numerator gives ``0`` and an empty denominator ``1`` (no correction to scale).
+    """
+    def leading(coef, base, rate):
+        coef, base, rate = (np.asarray(v, dtype=np.float64) for v in (coef, base, rate))
+        live = (coef > 0) & (rate > 0)
+        if not live.any():
+            return None, 0.0
+        odds = base[live] / (1.0 - base[live])
+        t = odds if direction < 0 else 1.0 / odds
+        m = float(rate[live].min())
+        tie = rate[live] == m
+        return m, float(coef[live][tie] @ t[tie])
+
+    m_num, s_num = leading(num_coef, num_base, num_rate)
+    m_den, s_den = leading(den_coef, den_base, den_rate)
+    if m_den is None:
+        return 1.0
+    if m_num is None or m_num > m_den:
+        return 0.0
+    return s_num / s_den if m_num == m_den else float("inf")
+
+
 def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logistic", *,
                            clip=1e-6, tolerance=1e-10, max_newton=100) -> Fluctuation:
     """Weighted-intercept TMLE fluctuation (Diaz et al. 2023, JASA; ``lmtp``).
@@ -199,7 +230,11 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     for logistic), and ``influence = q (phi - value)``. Under the identity link
     ``kappa_w = 1 / sum q r_a``, which is the Hajek influence
     ``(mu_d - mu_a) + (r_a / r_bar)(Y - mu_a - eps) - (Y - mu_a)`` (centred); for a
-    calibrated ratio ``kappa_w -> 1`` and ``phi`` is the efficient influence function.
+    calibrated ratio ``kappa_w -> 1`` and ``phi`` is the efficient influence function. At a
+    logistic boundary optimum ``mu (1 - mu)`` underflows, so ``kappa_w`` takes its exact limit
+    (:func:`logistic_boundary_ratio`, every rate 1): ``sum q odds(mu_d) / sum q r_a odds(mu_a)`` as
+    ``eps -> -inf`` and the same with ``1 / odds`` as ``eps -> +inf``, on the clipped inputs; it is
+    the directional derivative towards a zero-weight row with the other outcome.
 
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
     ``[clip, 1 - clip]`` before ``logit``. The root of the strictly decreasing score is
@@ -293,8 +328,12 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     else:
         d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
     denominator = float(q @ (r * d_factual))
-    # dvalue/deps over deps/dP: the exact linearisation; at a boundary optimum every active correction is 0.
-    kappa_w = float(q @ d_shifted) / denominator if denominator > 0 else 1.0
+    # dvalue/deps over deps/dP: the exact linearisation; at a logistic boundary optimum its exact limit.
+    if status == "boundary" and likelihood == "logistic":
+        ones = np.ones_like(mu)
+        kappa_w = logistic_boundary_ratio(q, md, ones, q * r, mu, ones, np.sign(epsilon))
+    else:
+        kappa_w = float(q @ d_shifted) / denominator if denominator > 0 else 1.0
     scores = shifted - y + kappa_w * correction
     influence = q * (scores - value)
     residual = float(q @ correction)

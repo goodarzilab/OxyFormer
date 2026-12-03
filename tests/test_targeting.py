@@ -9,7 +9,8 @@ from scipy.optimize import minimize_scalar
 from scipy.special import expit, logit
 
 from oxyformer.estimation.targeting import (
-    cv_tmle, fit_fluctuation, fit_weighted_intercept, fit_weighted_intercept_logistic, fluctuation_loss)
+    cv_tmle, fit_fluctuation, fit_weighted_intercept, fit_weighted_intercept_logistic, fluctuation_loss,
+    logistic_boundary_ratio)
 from oxyformer.provenance import ContractError
 from test_scores import make_fixture
 
@@ -347,3 +348,34 @@ def test_weighted_intercept_influence_is_the_exact_derivative_of_the_estimator(l
         e, eps = y - mu, float((q * r) @ (y - mu) / (q @ r))
         hajek = (md - mu) + (r / (q @ r)) * (e - eps) - e
         assert_allclose(f.influence, q * (hajek - q @ hajek), rtol=1e-12, atol=1e-14)
+
+
+
+BOUNDARY_CASES = {   # all positive-weight y == 0 -> eps = -inf ; all == 1 -> eps = +inf
+    "zero": dict(mu_a=[0.2, 0.2], mu_d=[0.8, 0.8], y=[0.0, 1.0], kappa=(0.8 / 0.2) / (0.2 / 0.8), scores=[0.0, 15.0]),
+    "one": dict(mu_a=[0.8, 0.8], mu_d=[0.2, 0.2], y=[1.0, 0.0], kappa=(0.8 / 0.2) / (0.2 / 0.8), scores=[0.0, -15.0]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BOUNDARY_CASES))
+def test_weighted_intercept_boundary_scores_use_the_exact_logistic_limit(case):
+    """Review round 4 counterexample (terra): mu (1 - mu) underflowed at eps = +-inf and kappa fell back to 1."""
+    c = BOUNDARY_CASES[case]
+    f = fit_weighted_intercept(c["mu_a"], c["mu_d"], [1.0, 1.0], c["y"], [1.0, 0.0], "logistic")
+    assert f.status == "boundary" and np.isinf(f.epsilon) and f.value == 0.0
+    assert_allclose(f.scores, c["scores"], atol=1e-12)                       # kappa = 16
+    h = 1e-6                                                                  # directional derivative to row 1
+    g = fit_weighted_intercept(c["mu_a"], c["mu_d"], [1.0, 1.0], c["y"], [1.0 - h, h], "logistic")
+    assert (g.value - f.value) / h == pytest.approx(f.scores[1] - f.scores[0], rel=1e-3)
+    ones = np.ones(2)
+    assert logistic_boundary_ratio(ones, c["mu_d"], ones, ones, c["mu_a"], ones,
+                                   -1 if case == "zero" else 1) == pytest.approx(c["kappa"])
+
+
+def test_logistic_boundary_ratio_keeps_only_the_slowest_decaying_terms():
+    one, half = np.ones(1), np.full(1, 0.5)
+    assert logistic_boundary_ratio([2.0, 5.0], [0.5, 0.5], [1.0, 3.0], [1.0], [0.2], [1.0], -1) == pytest.approx(8.0)
+    assert logistic_boundary_ratio(one, half, [2.0], one, half, one, -1) == 0.0      # numerator decays faster
+    assert logistic_boundary_ratio(one, half, one, one, half, [2.0], -1) == np.inf   # not differentiable
+    assert logistic_boundary_ratio([0.0], half, one, one, half, one, -1) == 0.0
+    assert logistic_boundary_ratio(one, half, one, [0.0], half, one, 1) == 1.0

@@ -2076,43 +2076,72 @@ def test_default_equal_cluster_weights_count_each_physical_psu_once():
     assert gate['weighted_mean_r_a'] == pytest.approx(float(w_psu @ run['r_a']['equal_cluster']['A7-g']) / w_psu.sum())
 
 
-def test_pps_cluster_floor_is_an_exact_design_with_exact_group_masses():
-    """Review round 3 counterexample: the post-hoc swap distorted pi; the floor is now fixed before the draw."""
-    ids = np.asarray(['a1', 'a2', 'a3', 'b', 'c'])
-    w = np.asarray([100.0, 100.0, 100.0, 10.0, 10.0])
-    groups = np.asarray(['A', 'A', 'A', 'B', 'C'])
-    keep, pi, certainty = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt='s', groups=groups,
-                                                                  min_groups=3, with_forced=True)
-    np.testing.assert_allclose(pi, [1 / 3, 1 / 3, 1 / 3, 1.0, 1.0], rtol=1e-12)
-    assert len(keep) == 3 and set(groups[keep]) == {'A', 'B', 'C'} and set(certainty) <= set(keep)
-    masses = {g: sum(w[i] / pi[i] for i in keep if groups[i] == g) for g in 'ABC'}
-    assert masses == {'A': pytest.approx(300.0), 'B': pytest.approx(10.0), 'C': pytest.approx(10.0)}
-    # Exactness: under the hashed start and frame order, every row's inclusion frequency is its pi.
-    rng = np.random.default_rng(3)
-    sizes = [12, 9, 8, 6, 1]
-    labels = np.concatenate([[f'G{j}'] * s for j, s in enumerate(sizes)])
-    ids2 = np.asarray([f'r{i:02d}' for i in range(len(labels))])
-    w2 = rng.uniform(0.5, 3.0, len(labels))
-    w2[labels == 'G4'] = 0.05                                          # a one-row, low-mass cluster
-    w2[labels == 'G3'] *= 0.02
-    _, pi2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt='x', groups=labels, min_groups=4)
-    assert pi2.sum() == pytest.approx(6.0) and (pi2 > 0).all() and (pi2 <= 1.0).all()
-    hits, mass = np.zeros(len(labels)), {g: 0.0 for g in set(labels)}
-    n_rep = 3000
+def _monte_carlo_pps(ids, w, labels, cap, k, n_rep=3000):
+    """Inclusion frequencies and mean Horvitz-Thompson cluster masses over ``n_rep`` hashed draws."""
+    _, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='x', groups=labels, min_groups=k,
+                                                            with_design=True)
+    hits, mass = np.zeros(len(w)), {g: 0.0 for g in set(labels.tolist())}
     for rep in range(n_rep):
-        k2, p2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt=f'rep{rep}', groups=labels,
-                                                         min_groups=4)
-        np.testing.assert_allclose(p2, pi2, rtol=1e-12)               # the design never depends on the draw
-        assert len(k2) == 6 and len(set(labels[k2])) >= 4
-        hits[k2] += 1
-        for i in k2:
-            mass[labels[i]] += w2[i] / p2[i] / n_rep
-    assert np.max(np.abs(hits / n_rep - pi2)) < 0.04
-    for g in set(labels):                                               # E[HT mass] = the cluster's weight
-        if pi2[labels == g].sum() >= 0.5:                               # (rarely drawn clusters: too noisy)
-            assert mass[g] == pytest.approx(w2[labels == g].sum(), rel=0.08)
-    plain = an.weighted_deterministic_subsample_idx(ids2, w2, cap=6, salt='x')[1]
-    assert not np.allclose(plain, pi2)                                  # without the floor: min(1, c w)
+        keep, p = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f'rep{rep}', groups=labels,
+                                                          min_groups=k)
+        np.testing.assert_allclose(p, pi, rtol=1e-12)                 # the design never depends on the draw
+        assert len(keep) == cap and len(set(labels[keep].tolist())) >= k
+        hits[keep] += 1
+        for i in keep:
+            mass[labels[i]] += w[i] / p[i] / n_rep
+    return pi, design, hits / n_rep, mass
+
+
+def test_pps_cluster_floor_never_gives_a_positive_weight_row_pi_zero():
+    """Review round 4 counterexamples (terra): the certainty floor gave cluster 'a' pi = 0; group masses stay exact."""
+    ids = np.arange(8)
+    w = np.repeat([1.00, 1.01, 1.02, 1.03], 2)
+    groups = np.repeat(['a', 'b', 'c', 'd'], 2)
+    keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt='s', groups=groups, min_groups=3,
+                                                               with_design=True)
+    W = np.asarray([w[groups == g].sum() for g in 'abcd'])
+    pi_g = 3 * W / W.sum()                                             # case A: cluster-level PPS of size 3
+    assert design['cap_design'] == 'cluster_pps' and (pi > 0).all() and pi.sum() == pytest.approx(3.0)
+    np.testing.assert_allclose(pi, np.repeat(pi_g, 2) * w / np.repeat(W, 2), rtol=1e-12)
+    for s in range(300):
+        kept = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt=f's{s}', groups=groups, min_groups=3)[0]
+        assert len(kept) == 3 and len(set(groups[kept])) == 3               # one row from each of 3 clusters
+    ids2 = np.asarray(['a1', 'a2', 'a3', 'b', 'c'])
+    w2 = np.asarray([100.0, 100.0, 100.0, 10.0, 10.0])
+    g2 = np.asarray(['A', 'A', 'A', 'B', 'C'])
+    keep2, pi2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=3, salt='s', groups=g2, min_groups=3)
+    np.testing.assert_allclose(pi2, [1 / 3, 1 / 3, 1 / 3, 1.0, 1.0], rtol=1e-12)
+    masses = {g: sum(w2[i] / pi2[i] for i in keep2 if g2[i] == g) for g in 'ABC'}
+    assert masses == {'A': pytest.approx(300.0), 'B': pytest.approx(10.0), 'C': pytest.approx(10.0)}
+
+
+def test_pps_cluster_floor_is_horvitz_thompson_unbiased_when_cap_equals_min_groups():
+    rng = np.random.default_rng(5)
+    labels = np.repeat(['G0', 'G1', 'G2', 'G3'], [5, 4, 3, 2])
+    ids = np.asarray([f'r{i:02d}' for i in range(len(labels))])
+    w = rng.uniform(0.5, 2.0, len(labels))
+    pi, design, freq, mass = _monte_carlo_pps(ids, w, labels, cap=3, k=3)
+    assert design['cap_design'] == 'cluster_pps' and (pi > 0).all()
+    assert np.max(np.abs(freq - pi)) < 0.04                             # inclusion frequency = pi
+    for g in set(labels.tolist()):                                      # E[HT mass] = W_g
+        assert mass[g] == pytest.approx(w[labels == g].sum(), rel=0.08)
+
+
+def test_pps_cluster_floor_is_horvitz_thompson_unbiased_when_cap_exceeds_min_groups():
+    rng = np.random.default_rng(6)
+    labels = np.repeat(['G0', 'G1', 'G2', 'G3', 'G4'], [10, 3, 3, 2, 2])
+    ids = np.asarray([f'r{i:02d}' for i in range(len(labels))])
+    scale = np.asarray([5.0, 0.4, 0.37, 0.25, 0.22])[np.searchsorted(['G0', 'G1', 'G2', 'G3', 'G4'], labels)]
+    w = scale * rng.uniform(0.8, 1.2, len(labels))
+    pi, design, freq, mass = _monte_carlo_pps(ids, w, labels, cap=5, k=3)
+    assert design['cap_design'] == 'stratified_floor' and design['n_stratum1_clusters'] == 3
+    assert (pi > 0).all() and pi.sum() == pytest.approx(5.0)
+    quota = {g: pi[labels == g].sum() for g in ('G0', 'G1', 'G2')}     # stratum 1: integer quotas, sum cap_1 = 4
+    assert quota == {'G0': pytest.approx(2.0), 'G1': pytest.approx(1.0), 'G2': pytest.approx(1.0)}
+    assert pi[np.isin(labels, ['G3', 'G4'])].sum() == pytest.approx(1.0)  # stratum 2: cap_2 = 1 slot
+    assert np.max(np.abs(freq - pi)) < 0.04
+    for g in set(labels.tolist()):
+        assert mass[g] == pytest.approx(w[labels == g].sum(), rel=0.08)
 
 
 def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
@@ -2127,12 +2156,16 @@ def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
         ids, w, cap=cap, salt=f's{s}')[0]])]
     assert misses                                           # without the floor the draw usually drops 'c'
     for s in misses[:2]:
-        keep, pi, certainty = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}',
-                                                                      groups=clusters, min_groups=3, with_forced=True)
-        assert len(keep) == cap and set(clusters[keep]) == {'a', 'b', 'c'} and certainty.tolist() == [n - 1]
-        assert pi[n - 1] == 1.0 and np.allclose(pi[:-1], (cap - 1) / (n - 1), rtol=1e-12)   # exact everywhere
-        assert w[n - 1] / pi[n - 1] == pytest.approx(0.1)
-    # A fold with only two clusters: the floor is inactive and the draw is plain exact PPS.
+        keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}', groups=clusters,
+                                                                   min_groups=3, with_design=True)
+        assert design['cap_design'] == 'stratified_floor' and len(keep) == cap
+        assert set(clusters[keep]) == {'a', 'b', 'c'} and pi[n - 1] == 1.0 and (pi > 0).all()
+        assert sorted([pi[clusters == 'a'].sum(), pi[clusters == 'b'].sum()]) == [pytest.approx(7_499.0),
+                                                                                   pytest.approx(7_500.0)]
+        for g, total in (('a', 7_500.0), ('b', 7_500.0), ('c', 0.1)):     # realized HT masses are exact here
+            kept_g = keep[clusters[keep] == g]
+            assert float(np.sum(w[kept_g] / pi[kept_g])) == pytest.approx(total, rel=1e-12)
+    # A fold with only two clusters: the floor is inactive and the inclusion probabilities are plain PPS.
     two = np.where(clusters == 'c', 'b', clusters)
     _, pi_two = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0', groups=two, min_groups=3)
     np.testing.assert_allclose(pi_two, an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0')[1])
@@ -2142,7 +2175,7 @@ def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
     ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:20], clusters, w,
                                                           lambda s: LogisticRegression(max_iter=300), seed=0,
                                                           ids=ids, cap=cap)
-    assert diag['n_certainty_clusters'] == 1 and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
+    assert diag['cap_design'] == 'stratified_floor' and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
     assert diag['cap_sampling'] == 'weighted_pps_systematic' and np.isfinite(ratio).all() and (ratio > 0).all()
 
 

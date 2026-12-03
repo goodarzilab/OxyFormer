@@ -43,7 +43,7 @@ import numpy as np
 from scipy.stats import t as student_t
 
 from oxyformer.estimation.influence import normalized_weights
-from oxyformer.estimation.targeting import fit_fluctuation, fit_weighted_intercept
+from oxyformer.estimation.targeting import fit_fluctuation, fit_weighted_intercept, logistic_boundary_ratio
 from oxyformer.explore.within_state import Z95, compute_state_cluster_inference, riesz_diagnostics
 from oxyformer.provenance import require
 
@@ -212,12 +212,15 @@ def cv_tmle_confirmation(
     fluct = fit_fluctuation(target_a, target_d, r_a, r_d, y, q, likelihood)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
-    kappa_r, scores = _cv_tmle_linearisation(fluct, r_a, r_d, y, q, likelihood)
-    u = (q * (scores - fluct.value) - beta * q * (s - s_bar)) / s_bar
+    kappa_r, scores = _cv_tmle_linearisation(fluct, target_a, target_d, r_a, r_d, y, q, likelihood)
+    centred = np.zeros(n)                                         # zero-weight rows carry no influence
+    centred[q > 0] = q[q > 0] * (scores[q > 0] - fluct.value)
+    u = (centred - beta * q * (s - s_bar)) / s_bar
     se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
     return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True, **riesz_diagnostics(r_a, r_d, q),
-                linearisation_factor=kappa_r,
+                linearisation_factor=kappa_r if np.isfinite(kappa_r) else None,
+                linearisation_boundary=fluct.status == 'boundary',
                 likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
                 psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
                 abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,
@@ -228,23 +231,35 @@ def cv_tmle_confirmation(
                 state_cr1=state_cr1)
 
 
-def _cv_tmle_linearisation(fluct: Any, r_a: np.ndarray, r_d: np.ndarray, y: np.ndarray, q: np.ndarray,
-                           likelihood: str) -> tuple[float, np.ndarray]:
+def _cv_tmle_linearisation(fluct: Any, base_a: np.ndarray, base_d: np.ndarray, r_a: np.ndarray, r_d: np.ndarray,
+                           y: np.ndarray, q: np.ndarray, likelihood: str) -> tuple[float, np.ndarray]:
     """``kappa_r`` and the exact linearised scores of an ``r_d``-covariate fluctuation (nuisances fixed).
 
     The targeted means are ``mu_a* = link^{-1}(link(mu_a) + eps r_a)`` and
     ``mu_d* = link^{-1}(link(mu_d) + eps r_d)`` with ``eps`` solving ``sum q r_a (Y - mu_a*) = 0``, so
     ``d eps = r_a (Y - mu_a*) / sum q r_a^2 mu_a*'`` and ``d value = (mu_d* - Y - value) + sum q r_d
-    mu_d*' d eps``. At a boundary optimum every active correction is zero and ``kappa_r = 1``.
+    mu_d*' d eps``. At a logistic boundary optimum (``eps = +-inf``) ``mu* (1 - mu*)`` underflows and
+    ``kappa_r`` takes its exact limit from the fluctuation's inputs ``base_a`` / ``base_d``
+    (:func:`oxyformer.estimation.targeting.logistic_boundary_ratio`): each term decays like
+    ``exp(eps r)``, so with equal smallest rates the limit is ``sum q r_d odds(mu_d) /
+    sum q r_a^2 odds(mu_a)`` over those rows (``1 / odds`` for ``eps -> +inf``), ``0`` when the
+    numerator's smallest rate is larger and ``inf`` (the estimator is not differentiable there)
+    when it is smaller. A zero correction is never multiplied by an infinite ``kappa_r``.
     """
     factual, shifted = np.asarray(fluct.mu_a, dtype=np.float64), np.asarray(fluct.mu_d, dtype=np.float64)
-    if likelihood == 'identity':
-        d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
+    if likelihood == 'logistic' and fluct.status == 'boundary':
+        kappa_r = logistic_boundary_ratio(q * r_d, base_d, r_d, q * r_a ** 2, base_a, r_a, np.sign(fluct.epsilon))
     else:
-        d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
-    denominator = float(q @ (r_a ** 2 * d_factual))
-    kappa_r = float(q @ (r_d * d_shifted)) / denominator if denominator > 0 else 1.0
-    return kappa_r, shifted - y + kappa_r * r_a * (y - factual)
+        if likelihood == 'identity':
+            d_factual, d_shifted = np.ones_like(factual), np.ones_like(shifted)
+        else:
+            d_factual, d_shifted = factual * (1.0 - factual), shifted * (1.0 - shifted)
+        denominator = float(q @ (r_a ** 2 * d_factual))
+        kappa_r = float(q @ (r_d * d_shifted)) / denominator if denominator > 0 else 1.0
+    correction = r_a * (y - factual)
+    with np.errstate(invalid='ignore'):
+        scaled = np.where(correction == 0.0, 0.0, kappa_r * correction)
+    return kappa_r, shifted - y + scaled
 
 
 def _targeted_inference(u: np.ndarray, beta: float, q: np.ndarray, r_a: np.ndarray, clusters: Any,
