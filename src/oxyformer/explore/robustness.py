@@ -411,15 +411,20 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     log_c = np.full(G, -np.inf)
     log_c[active] = np.log(c[active])
     log_cm = _all_but_one_max(log_c)               # finite: at least two groups are active
+    c_active = np.where(active, c, 0.0)
+    cm = _all_but_one_max(c_active)
     N_c, S_c = np.zeros(G), np.zeros(G)
-    for scale in np.unique(log_cm):                # at most two values: the largest and second-largest c
-        m = log_cm == scale
-        a = np.exp(np.minimum(log_c - scale, 0.0))  # capped only at g itself, which its complement excludes
+    for scale in np.unique(cm[active]):            # at most two positive values: largest and second-largest c
+        m = active & (cm == scale)
+        with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
+            ratio = np.where(c_active >= scale, 1.0, c_active / scale)
+        a = np.where(active, ratio, 0.0)           # exact linear scaling; no exp(log) drift, zero overflow
         N_c[m], S_c[m] = _all_but_one(a * N_t)[m], _all_but_one(a * S_t)[m]
     unit = phi_scale / s_scale
     defined = active & (S_c > 0)
     loo = np.where(defined, N_c / np.where(defined, S_c, 1.0) * unit, np.nan)
-    a = np.exp(log_c - float(log_c.max()))
+    c_max = float(c_active.max())
+    a = np.where(active, c_active / c_max, 0.0)
     beta = float(a @ N_t) / float(a @ S_t) * unit
     W_share = a * W_t / float(a @ W_t)
     with np.errstate(divide='ignore'):

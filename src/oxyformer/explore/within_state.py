@@ -1505,6 +1505,19 @@ def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray
         splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=balance)
         if _null_folds_feasible(splits, counties, target, required, ids, g_learners):
             return splits, scheme
+    if _null_folds_feasible(observed, counties, target, required, ids, g_learners):
+        return list(observed), 'observed'
+    # Deterministic tie-order search over county labels preserving state & exposure balance when a cap collapses a fold.
+    uniq_c, inv_c = np.unique(counties, return_inverse=True)
+    n_c = len(uniq_c)
+    rng = np.random.default_rng(20261203)
+    for _ in range(min(64, max(8, n_c * 2))):
+        perm_names = np.asarray([f'{r:08d}' for r in rng.permutation(n_c)], dtype=object)
+        remapped = perm_names[inv_c]
+        for balance in (None, target):
+            cand = make_balanced_county_folds(remapped, states, a_null, n_splits, target=balance)
+            if _null_folds_feasible(cand, counties, target, required, ids, g_learners):
+                return cand, 'target_balanced' if balance is not None else 'exposure_balanced'
     return list(observed), 'observed'
 
 

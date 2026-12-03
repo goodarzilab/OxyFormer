@@ -1267,17 +1267,27 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
             members = np.flatnonzero(table.strata == stratum)
             a_cluster[members] = table.a[rng.permutation(members)]
         return a_cluster[table.inverse], moved.copy()
-    table = cluster_table(a, exposure_units, strata, psus=clusters)
-    _check(moved.shape == table.inverse.shape, 'moved is misaligned')
     if unit_years is None:
+        raw_units = np.asarray(exposure_units, dtype=object).reshape(-1)
+        raw_psus = np.asarray(clusters, dtype=object).reshape(-1)
+        _check(raw_units.shape == raw_psus.shape, 'exposure_units and clusters are misaligned')
         prefixes = []
-        for unit, psu in zip(table.labels.tolist(), table.psus.tolist()):
-            unit, psu = str(unit), str(psu)
-            _check(unit.endswith(':' + psu) and len(unit) > len(psu) + 1,
-                   f'exposure unit {unit!r} is not "<year>:<psu>" for PSU {psu!r}; pass unit_years')
-            prefixes.append(unit[:-len(psu) - 1])
-        years = _canonical_years(prefixes, 'exposure-unit year prefixes').tolist()
+        psu_strs = []
+        for unit, psu in zip(raw_units.tolist(), raw_psus.tolist()):
+            unit_s, psu_s = str(unit), str(psu)
+            _check(unit_s.endswith(':' + psu_s) and len(unit_s) > len(psu_s) + 1,
+                   f'exposure unit {unit_s!r} is not "<year>:<psu>" for PSU {psu_s!r}; pass unit_years')
+            prefixes.append(unit_s[:-len(psu_s) - 1])
+            psu_strs.append(psu_s)
+        row_years = _canonical_years(prefixes, 'exposure-unit year prefixes')
+        canon_units = np.asarray([f'{yr}:{p}' for yr, p in zip(row_years.tolist(), psu_strs)], dtype=object)
+        table = cluster_table(a, canon_units, strata, psus=clusters)
+        _check(moved.shape == table.inverse.shape, 'moved is misaligned')
+        _, first = np.unique(canon_units, return_index=True)
+        years = row_years[first].tolist()
     else:
+        table = cluster_table(a, exposure_units, strata, psus=clusters)
+        _check(moved.shape == table.inverse.shape, 'moved is misaligned')
         raw_years = np.asarray(unit_years, dtype=object).reshape(-1)
         _check(raw_years.shape == table.inverse.shape, 'unit_years are misaligned')
         unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
