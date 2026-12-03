@@ -1,20 +1,29 @@
-"""Exploratory robustness diagnostics: CV-TMLE confirmation, leave-one-group-out, confounding bounds.
+"""Exploratory robustness diagnostics: targeted estimators, leave-one-group-out, confounding bounds.
 
 Exploratory; certifies no release criterion.
 
-Three pure NumPy/SciPy checks attached to the exploratory one-step readouts
-(plan sections 4.4 and 6.5):
+Pure NumPy/SciPy checks attached to the exploratory one-step readouts (plan sections
+4.4 and 6.5; Milestone D audit items C3 and C4):
 
-* :func:`cv_tmle_confirmation` targets the frozen out-of-fold nuisances with
-  :func:`oxyformer.estimation.targeting.fit_fluctuation` (no TMLE arithmetic is
-  re-implemented here) and compares the targeted value with the one-step estimate,
-  with cluster and stratum ``CR1 + t(df_eff - 1)`` inference on the targeted EIF;
+* :func:`weighted_intercept_tmle` is the canonical Diaz et al. (2023) / ``lmtp``
+  weighted-intercept TMLE (:func:`oxyformer.estimation.targeting.fit_weighted_intercept`):
+  the bounded logistic fluctuation for binary endpoints, and for identity-link
+  endpoints exactly the Hajek one-step;
+* :func:`cv_tmle_confirmation` is the legacy ``r_d``-clever-covariate CV-TMLE
+  (:func:`oxyformer.estimation.targeting.fit_fluctuation`). Its identity-link gap to the
+  one-step is ``P_q(r_a e) * kappa``, so it is labelled ``diagnostic_only`` and carries
+  the outcome-blind ``kappa`` / ``uLSIF``; it never confirms an estimate;
 * :func:`leave_one_group_out_audit` recomputes the weighted estimate exactly with
   each group (state, county, department, ...) removed and reports each group's
   influence share ``s_g`` and the concentration ``G_eff``;
-* :func:`unmeasured_confounding_bounds` gives the Cinelli & Hazlett (2020)
-  partial-``R^2`` robustness values and an approximate continuous-outcome E-value
-  (VanderWeele & Ding 2017).
+* :func:`compute_dml_ovb_bounds` gives the Chernozhukov, Cinelli, Newey, Sharma &
+  Syrgkanis (2026, *REStat*) nonparametric DML/Riesz-representer omitted-variable-bias
+  robustness values, only for estimates whose ratio passed the outcome-blind gate.
+  The former ``bounds_from_inference`` (OLS Cinelli-Hazlett values from a cluster-robust
+  ``t`` and ``df_eff - 1``) is deleted: that regression identity does not hold for these
+  estimators and inflated the values 10-36x. :func:`unmeasured_confounding_bounds`
+  remains only as the OLS formula for a genuine OLS coefficient and is never emitted
+  as a bound by the exploratory runners.
 
 Per-mmHg conventions. ``delivered_shift`` divides every estimate. When the optional
 ``row_shifts`` (``delta * moved`` per row) are given, the estimand is the ratio
@@ -34,8 +43,8 @@ import numpy as np
 from scipy.stats import t as student_t
 
 from oxyformer.estimation.influence import normalized_weights
-from oxyformer.estimation.targeting import fit_fluctuation
-from oxyformer.explore.within_state import Z95, compute_state_cluster_inference
+from oxyformer.estimation.targeting import fit_fluctuation, fit_weighted_intercept
+from oxyformer.explore.within_state import Z95, compute_state_cluster_inference, riesz_diagnostics
 from oxyformer.provenance import require
 
 Likelihood = Literal['identity', 'logistic']
@@ -153,7 +162,14 @@ def cv_tmle_confirmation(
     likelihood: Likelihood = 'identity', clusters: Any = None, states: Any = None, row_shifts: Any = None,
     clip_eps: float = 1e-6,
 ) -> dict:
-    """Pooled CV-TMLE on frozen OOF nuisances, checked against the one-step estimate.
+    """Legacy pooled ``r_d``-covariate CV-TMLE on frozen OOF nuisances (``diagnostic_only``).
+
+    Audit C3: under the identity link this value minus the one-step equals
+    ``P_q(r_a e) * kappa`` exactly, so it adds nothing beyond the outcome-blind
+    ``kappa = E_q[r_d] / E_q[r_a^2] - 1`` and ``uLSIF`` reported beside it, and it can flip
+    sign on binary endpoints. Every result carries ``diagnostic_only=True``; the reported
+    targeted estimators are :func:`weighted_intercept_tmle` (binary) and the Hajek one-step
+    (identity link).
 
     ``fit_fluctuation(mu_a, mu_d, r_a, r_d, y, w, likelihood)`` targets ``mu`` along the
     clever covariate ``r_a`` and evaluates with the shifted covariate ``r_d``; its value
@@ -168,9 +184,8 @@ def cv_tmle_confirmation(
     The per-mmHg EIF is ``u = q (score - beta s) / s_bar`` (see the module notes; without
     ``row_shifts`` it is ``q (score - value) / delivered_shift``, the targeting module's
     ``influence`` per mmHg). ``clusters`` give ``U_g = sum_{i in g} u_i`` cluster SEs;
-    ``states`` give ``CR1 + t(df_eff - 1)`` intervals from
-    ``within_state.compute_state_cluster_inference`` on ``n u``, with ``df_eff`` capped at
-    the cluster ``G_eff`` when ``clusters`` are given.
+    ``states`` give ``CR1 + t`` intervals from ``within_state.compute_state_cluster_inference``
+    on ``n u`` with design-based ``df`` (target weights and ``r_a``) and the cluster SE as floor.
     """
     require(likelihood in ('identity', 'logistic'), f'unsupported likelihood {likelihood!r}')
     require(np.isfinite(clip_eps) and 0.0 < clip_eps < 0.5, 'clip_eps must lie in (0, 0.5)')
@@ -193,7 +208,23 @@ def cv_tmle_confirmation(
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
     u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
+    se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
+    diff = beta - beta_one
+    return dict(estimator='r_d_clever_covariate_cv_tmle', diagnostic_only=True, **riesz_diagnostics(r_a, r_d, q),
+                likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
+                psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
+                abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,
+                epsilon=float(fluct.epsilon) if np.isfinite(fluct.epsilon) else None,
+                moment=float(fluct.moment), score_gap=float(fluct.score_gap), iterations=int(fluct.iterations),
+                status=fluct.status, n_clipped_mu_a=n_clip_a, n_clipped_mu_d=n_clip_d,
+                se_cluster_per_mmhg=se, ci95_cluster_per_mmhg=ci, g_eff_cluster=g_eff, s_max_cluster=s_max,
+                state_cr1=state_cr1)
 
+
+def _targeted_inference(u: np.ndarray, beta: float, q: np.ndarray, r_a: np.ndarray, clusters: Any,
+                        states: Any) -> tuple[Any, ...]:
+    """Cluster SE / Z interval and the design-based, cluster-floored state ``CR1 + t`` block of ``u``."""
+    n = len(u)
     se = ci = g_eff = s_max = None
     if clusters is not None:
         U, _, s_max, g_eff = _group_shares(u, _group_codes(clusters, 'clusters', n)[0])
@@ -202,15 +233,62 @@ def cv_tmle_confirmation(
     state_cr1 = None
     if states is not None:
         inf = compute_state_cluster_inference(n * u, _group_codes(states, 'states', n)[0],   # codes: no merging
-                                              g_eff_df=g_eff if g_eff else None)
+                                              weights=q, r_a=r_a, se_floor=se)
         se_s, t_s = inf['se_state_cr1'], inf['t_crit']
-        state_cr1 = dict(se_state_cr1_per_mmhg=se_s, t_crit_state_cr1=t_s, g_eff_state=inf['g_eff_state'],
-                         df_eff_state=inf['df_eff'], df_source=inf['df_source'], n_states=inf['n_states'],
+        state_cr1 = dict(se_state_cr1_per_mmhg=se_s, se_state_cr1_unfloored_per_mmhg=inf['se_state_cr1_unfloored'],
+                         se_cluster_floor_per_mmhg=se, t_crit_state_cr1=t_s, df_state=inf['df'],
+                         df_eff_state=inf['df_eff'], g_star_design=inf['g_star_design'],
+                         g_eff_state_realized=inf['g_eff_state_realized'], df_source=inf['df_source'],
+                         n_states=inf['n_states'],
                          ci95_state_cr1_t_per_mmhg=None if se_s is None else [beta - t_s * se_s, beta + t_s * se_s])
+    return se, ci, g_eff, s_max, state_cr1
+
+
+def weighted_intercept_tmle(
+    y: Any, mu_a: Any, mu_d: Any, r_a: Any, *, delivered_shift: float, weights: Any = None,
+    likelihood: Likelihood = 'logistic', clusters: Any = None, states: Any = None, row_shifts: Any = None,
+    clip_eps: float = 1e-6, r_d: Any = None,
+) -> dict:
+    """Weighted-intercept TMLE (Diaz et al. 2023 / ``lmtp``) on frozen OOF nuisances, per delivered mmHg.
+
+    :func:`oxyformer.estimation.targeting.fit_weighted_intercept` solves
+    ``sum q r_a (Y - link^{-1}(link(mu_a) + eps)) = 0`` for one intercept ``eps``; the targeted
+    shifted means are ``link^{-1}(link(mu_d) + eps)``, so ``r_d`` is never evaluated and a
+    logistic fit stays inside ``(0, 1)``. ``likelihood='logistic'`` (binary 0/1 endpoints such
+    as LBW / VLBW) clips ``mu_a`` and ``mu_d`` into ``[clip_eps, 1 - clip_eps]`` and counts the
+    clipped predictions; ``'identity'`` reproduces the Hajek one-step exactly.
+
+    Inference follows :func:`cv_tmle_confirmation`: the per-mmHg ratio influence
+    ``u = q (score - beta s) / s_bar`` gives cluster SEs and the design-based, cluster-floored
+    state ``CR1 + t`` interval. ``r_d`` (optional) only adds the outcome-blind ``kappa`` /
+    ``uLSIF`` diagnostics. The returned dict keeps the ``cv_tmle_per_mmhg`` key of the legacy
+    dict for downstream readers, with ``diagnostic_only=False``.
+    """
+    require(likelihood in ('identity', 'logistic'), f'unsupported likelihood {likelihood!r}')
+    require(np.isfinite(clip_eps) and 0.0 < clip_eps < 0.5, 'clip_eps must lie in (0, 0.5)')
+    y = _vector(y, 'y')
+    n = len(y)
+    mu_a, mu_d, r_a = (_vector(v, name, n) for v, name in ((mu_a, 'mu_a'), (mu_d, 'mu_d'), (r_a, 'r_a')))
+    require(bool((r_a >= 0).all()), 'density ratios must be nonnegative')
+    q = normalized_weights(_raw_weights(weights, n), n)
+    s, s_bar = _shifts(row_shifts, delivered_shift, q)
+    n_clip_a = n_clip_d = 0
+    if likelihood == 'logistic':
+        require(bool(np.isin(y, (0.0, 1.0)).all()), 'logistic weighted-intercept TMLE requires 0/1 outcomes')
+        n_clip_a = int(((mu_a < clip_eps) | (mu_a > 1.0 - clip_eps)).sum())
+        n_clip_d = int(((mu_d < clip_eps) | (mu_d > 1.0 - clip_eps)).sum())
+    fluct = fit_weighted_intercept(mu_a, mu_d, r_a, y, q, likelihood, clip=clip_eps)
+    psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
+    beta, beta_one = fluct.value / s_bar, psi_one / s_bar
+    u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
+    se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
-    return dict(likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value),
-                psi_one_step=psi_one, cv_tmle_per_mmhg=beta, one_step_per_mmhg=beta_one,
-                abs_diff_per_mmhg=abs(diff), diff_over_se_cluster=diff / se if se else None,
+    riesz = riesz_diagnostics(r_a, _vector(r_d, 'r_d', n), q) if r_d is not None else {}
+    return dict(estimator=f'weighted_intercept_{likelihood}_tmle', diagnostic_only=False,
+                reference='Diaz, Williams, Hoffman & Schenck (2023, JASA) / lmtp', **riesz,
+                likelihood=likelihood, n=n, delivered_shift_mmhg=s_bar, psi=float(fluct.value), psi_one_step=psi_one,
+                cv_tmle_per_mmhg=beta, tmle_per_mmhg=beta, one_step_per_mmhg=beta_one, abs_diff_per_mmhg=abs(diff),
+                diff_over_se_cluster=diff / se if se else None,
                 epsilon=float(fluct.epsilon) if np.isfinite(fluct.epsilon) else None,
                 moment=float(fluct.moment), score_gap=float(fluct.score_gap), iterations=int(fluct.iterations),
                 status=fluct.status, n_clipped_mu_a=n_clip_a, n_clipped_mu_d=n_clip_d,
@@ -345,6 +423,10 @@ def unmeasured_confounding_bounds(
 ) -> dict:
     """Cinelli & Hazlett (2020) robustness values plus an approximate continuous E-value.
 
+    OLS only: ``t`` must be an OLS coefficient's t-statistic and ``df`` its residual degrees
+    of freedom. It is never applied to a cluster-robust ``t`` with ``df_eff - 1`` (audit C4);
+    the exploratory runners report :func:`compute_dml_ovb_bounds` instead.
+
     With ``t = |estimate| / se`` and partial Cohen's ``f_q = t / sqrt(df)``:
 
     * ``rv_q1 = 0.5 (sqrt(f_q^4 + 4 f_q^2) - f_q^2)``: the equal partial ``R^2`` of an
@@ -411,15 +493,97 @@ def unmeasured_confounding_bounds(
                 observed_block_drops=drops)
 
 
-def bounds_from_inference(estimate_per_mmhg: float, se_cr1: float | None, df_eff: float | None,
-                          se_fallback: float | None, g_eff_fallback: float | None, *, fallback_label: str,
-                          primary_label: str, **kwargs: Any) -> dict | None:
-    """Bounds on the ``CR1`` SE with ``df = df_eff - 1`` when valid, else the fallback SE with ``G_eff - 1``.
+DML_OVB_REFERENCE = ('Chernozhukov, Cinelli, Newey, Sharma & Syrgkanis (2026, Review of Economics and Statistics), '
+                     '"Long story short: omitted variable bias in causal machine learning"')
+CLUSTER_ADDITIVE_ASSUMPTION = (
+    'assumes purely additive place-level (between-cluster) confounding: the omitted variable can explain only the '
+    'between-cluster share of the residual outcome variance; Strezhnev (2026) validates cluster-level sensitivity '
+    'only for linear (Cinelli-Hazlett) regression, not for this nonlinear Riesz bound')
 
-    ``None`` when neither gives a positive SE with ``df > 1``.
+
+def _rv_from_ratio(effect: float, scale: float) -> float | None:
+    """``0.5 (sqrt(f^4 + 4 f^2) - f^2)`` at ``f = effect / scale``; ``None`` for a nonpositive scale."""
+    if not (np.isfinite(scale) and scale > 0):
+        return None
+    return _robustness_value(effect / scale)
+
+
+def compute_dml_ovb_bounds(
+    y: Any, mu_a: Any, r_a: Any, r_d: Any, *, estimate_per_mmhg: float, delivered_shift: float,
+    weights: Any = None, clusters: Any = None, ratio_gate_passed: bool = False, ci95_per_mmhg: Any = None,
+    ci_source: str | None = None, outcome_kind: str = 'continuous',
+) -> dict:
+    """Nonparametric DML/Riesz-representer omitted-variable-bias robustness values (audit C4).
+
+    Chernozhukov, Cinelli, Newey, Sharma & Syrgkanis (2026): with ``alpha = r - 1`` the
+    Riesz representer of the shift contrast, an omitted variable whose partial ``R^2``
+    with the outcome is ``C_Y^2`` and with the representer is ``C_D^2`` biases the
+    contrast by at most ``S * C_Y * C_D / sqrt(1 - C_D^2)`` with ``S^2 = sigma^2 nu^2``. Per
+    delivered mmHg ``S = sqrt(sigma^2 nu^2) / s_bar``, and the equal-strength robustness
+    value that explains away ``beta`` is ``RV = 0.5 (sqrt(f^4 + 4 f^2) - f^2)``, ``f = |beta| / S``.
+    With ``q`` the normalised target weights:
+
+    * ``sigma2 = E_q[(Y - mu_a)^2]`` (cross-fitted residual variance);
+    * ``nu2_plug = E_q[(r_a - 1)^2]`` and ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2]``;
+    * ``dml_rv_q1_orth`` / ``dml_rv_q1_plug`` from each; ``None`` unless the ratio gate
+      passed, and the orthogonal value also when ``nu2_orth <= 0`` (the ratio does not
+      beat ``r == 1``);
+    * ``rv_q1_alpha`` (orthogonal): ``0.0`` whenever the calibrated interval
+      ``ci95_per_mmhg`` crosses zero, else the value at the interval endpoint nearest zero.
+
+    With ``clusters`` on individual-level rows (more rows than clusters) it also reports the
+    between-cluster residual variance share ``sigma2_between_share = Var_q(E_q[e | cluster]) /
+    Var_q(e)`` and ``dml_rv_q1_cluster_additive``, the orthogonal value with ``sigma2``
+    replaced by the between-cluster component, labelled by ``CLUSTER_ADDITIVE_ASSUMPTION``.
+    No OLS Cinelli-Hazlett value (``t / sqrt(df_eff - 1)``) is computed or emitted.
     """
-    for se, df, label in ((se_cr1, None if df_eff is None else df_eff - 1.0, primary_label),
-                          (se_fallback, None if g_eff_fallback is None else g_eff_fallback - 1.0, fallback_label)):
-        if se is not None and df is not None and np.isfinite(se) and se > 0 and np.isfinite(df) and df > 1:
-            return dict(unmeasured_confounding_bounds(estimate_per_mmhg, se, df=df, **kwargs), se_source=label)
-    return None
+    y = _vector(y, 'y')
+    n = len(y)
+    mu_a, r_a, r_d = (_vector(v, name, n) for v, name in ((mu_a, 'mu_a'), (r_a, 'r_a'), (r_d, 'r_d')))
+    est, shift = float(estimate_per_mmhg), float(delivered_shift)
+    require(np.isfinite(est), 'estimate must be finite')
+    require(np.isfinite(shift) and shift > 0, 'delivered shift must be positive')
+    q = normalized_weights(_raw_weights(weights, n), n)
+    e = y - mu_a
+    sigma2 = float(q @ e ** 2)
+    riesz = riesz_diagnostics(r_a, r_d, q)
+    nu2_plug, nu2_orth = riesz['nu2_plug'], riesz['nu2_orth']
+    gate = bool(ratio_gate_passed)
+    s_plug = float(np.sqrt(sigma2 * nu2_plug)) / shift if nu2_plug > 0 else None
+    s_orth = float(np.sqrt(sigma2 * nu2_orth)) / shift if nu2_orth > 0 else None
+    rv_orth = _rv_from_ratio(abs(est), s_orth) if gate and s_orth is not None else None
+    rv_plug = _rv_from_ratio(abs(est), s_plug) if gate and s_plug is not None else None
+    rv_alpha = rv_alpha_case = None
+    ci = None
+    if ci95_per_mmhg is not None:
+        lo, hi = (float(v) for v in ci95_per_mmhg)
+        require(np.isfinite(lo) and np.isfinite(hi) and lo <= hi, 'calibrated interval must be finite and ordered')
+        ci = [lo, hi]
+        if lo <= 0.0 <= hi:
+            rv_alpha, rv_alpha_case = 0.0, 'interval_crosses_zero'
+        elif rv_orth is not None:
+            rv_alpha, rv_alpha_case = _rv_from_ratio(min(abs(lo), abs(hi)), s_orth), 'nearest_endpoint'
+    cluster_block = None
+    if clusters is not None:
+        codes, labels = _group_codes(clusters, 'clusters', n)
+        if n > len(labels):
+            Q = np.bincount(codes, weights=q)
+            e_bar = float(q @ e)
+            means = np.bincount(codes, weights=q * e) / np.where(Q > 0, Q, 1.0)
+            between = float(np.sum(Q * (means - e_bar) ** 2))
+            unit = float(q @ (e - e_bar) ** 2)
+            share = between / unit if unit > 0 else None
+            s_between = (float(np.sqrt(between * nu2_orth)) / shift if nu2_orth > 0 and between > 0 else None)
+            cluster_block = dict(n_clusters=int(len(labels)), sigma2_between=between, sigma2_unit=unit,
+                                 sigma2_between_share=share,
+                                 dml_rv_q1_cluster_additive=(_rv_from_ratio(abs(est), s_between)
+                                                             if gate and s_between is not None else None),
+                                 assumption=CLUSTER_ADDITIVE_ASSUMPTION)
+    reasons = [r for r, bad in (('ratio_gate_failed', not gate), ('nu2_orth_nonpositive', nu2_orth <= 0)) if bad]
+    return dict(method='dml_riesz_ovb_chernozhukov_2026', reference=DML_OVB_REFERENCE, primary_bound=True,
+                ols_cinelli_hazlett_rv=None, outcome_kind=outcome_kind, estimate_per_mmhg=est,
+                delivered_shift_mmhg=shift, ratio_gate_passed=gate, sigma2=sigma2, **riesz,
+                s_plug_per_mmhg=s_plug, s_orth_per_mmhg=s_orth,
+                f_orth=abs(est) / s_orth if s_orth else None, f_plug=abs(est) / s_plug if s_plug else None,
+                dml_rv_q1_orth=rv_orth, dml_rv_q1_plug=rv_plug, rv_q1_alpha=rv_alpha, rv_q1_alpha_case=rv_alpha_case,
+                ci95_per_mmhg=ci, ci_source=ci_source, withheld_reasons=reasons, cluster=cluster_block)

@@ -178,6 +178,111 @@ def fit_fluctuation(mu_a, mu_d, r_a, r_d, outcomes, weights, likelihood, *,
                        iterations, status)
 
 
+def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logistic", *,
+                           clip=1e-6, tolerance=1e-10, max_newton=100) -> Fluctuation:
+    """Weighted-intercept TMLE fluctuation (Diaz et al. 2023, JASA; ``lmtp``).
+
+    One intercept ``eps`` on the link scale is fitted by weighted regression of ``Y`` on
+    the offset ``link(mu_a)`` with weights ``q * r_a``, i.e. it solves the score equation
+
+        sum_i q_i r_a,i (Y_i - link^{-1}(link(mu_a,i) + eps)) = 0,
+
+    and the targeted shifted means are ``mu_d* = link^{-1}(link(mu_d) + eps)``. The shifted
+    ratio ``r_d`` is never evaluated, so no clever covariate is extrapolated off support,
+    and the logistic update stays inside ``(0, 1)``. The value is ``sum q (mu_d* - Y)``
+    (the same contrast as :func:`fit_fluctuation`); the score equation makes the
+    residual-corrected scores average to it.
+
+    ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
+    ``[clip, 1 - clip]`` before ``logit``. The root of the strictly decreasing score is
+    found by Newton from ``eps = 0`` with a Brent fallback on a doubling bracket. When every
+    positive-mass outcome is 0 (or 1) the optimum is ``eps = -inf`` (``+inf``), reported as
+    ``status='boundary'`` without a fabricated finite value. ``likelihood='identity'`` has
+    the closed form ``eps = sum q r_a (Y - mu_a) / sum q r_a``, which makes the value
+    exactly the Hajek one-step. A flat score (no positive-mass ratio) keeps ``eps = 0``.
+    """
+    require(likelihood in ("identity", "logistic"), "weighted-intercept TMLE supports identity or logistic")
+    require(np.isfinite(clip) and 0 < clip < 0.5, "clip must lie in (0, 0.5)")
+    require(np.isfinite(tolerance) and 0 < tolerance < 1, "invalid targeting tolerance")
+    mu = fp64_vector(mu_a, "mu_a")
+    md = fp64_vector(mu_d, "mu_d", len(mu))
+    r = fp64_vector(r_a, "r_a", len(mu))
+    y = fp64_vector(outcomes, "outcomes", len(mu))
+    q = normalized_weights(weights, len(mu))
+    require(bool((r >= 0).all()), "negative density ratio")
+    if likelihood == "logistic":
+        require(bool(((y == 0) | (y == 1)).all()), "binary outcomes must be 0 or 1")
+        mu, md = np.clip(mu, clip, 1.0 - clip), np.clip(md, clip, 1.0 - clip)
+    active = (q > 0) & (r > 0)
+    h = q * r
+    iterations, status = 0, "converged"
+
+    def update(base, eps):
+        if likelihood == "identity":
+            return base + eps
+        if np.isinf(eps):
+            return np.full_like(base, 0.0 if eps < 0 else 1.0)
+        return expit(logit(base) + eps)
+
+    def moment(eps):
+        return float(h[active] @ (y[active] - update(mu[active], eps)))
+
+    if not active.any():
+        epsilon, status = 0.0, "flat"
+    elif likelihood == "identity":
+        epsilon = float(h[active] @ (y[active] - mu[active]) / h[active].sum())
+    elif np.all(y[active] == 0):
+        epsilon, status = -np.inf, "boundary"
+    elif np.all(y[active] == 1):
+        epsilon, status = np.inf, "boundary"
+    else:
+        epsilon, converged = 0.0, False
+        size = max(1.0, float(h[active].sum()))
+        for iterations in range(1, max_newton + 1):
+            p = update(mu[active], epsilon)
+            g = float(h[active] @ (y[active] - p))
+            if abs(g) <= 0.01 * tolerance * size:
+                converged = True
+                break
+            slope = float(h[active] @ (p * (1.0 - p)))
+            step = g / slope if slope > 0 else 0.0
+            if not np.isfinite(step) or step == 0.0 or abs(step) > 50.0:
+                break
+            epsilon += step
+        if not converged:
+            lo, hi = -1.0, 1.0
+            for _ in range(1024):
+                if moment(lo) >= 0 and moment(hi) <= 0:
+                    break
+                if moment(lo) < 0:
+                    lo *= 2
+                if moment(hi) > 0:
+                    hi *= 2
+            else:
+                raise ValueError("could not bracket the weighted-intercept score")
+            epsilon, info = brentq(moment, lo, hi, xtol=1e-14, rtol=4 * np.finfo(float).eps, maxiter=1000,
+                                   full_output=True)
+            iterations += info.iterations
+            status = "converged_brent"
+    factual, shifted = update(mu, epsilon), update(md, epsilon)
+    require(bool(np.isfinite(factual).all() & np.isfinite(shifted).all()), "nonfinite targeted predictions")
+    correction = r * (y - factual)
+    value = float(q @ (shifted - y))
+    scores = shifted - y + correction
+    influence = q * (scores - value)
+    residual = float(q @ correction)
+    size = max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual))))
+    require(status == "boundary" or abs(residual) <= tolerance * size, "targeting residual exceeds tolerance")
+    return Fluctuation(float(epsilon), tuple(factual), tuple(shifted), value, tuple(scores), tuple(influence),
+                       residual, float(q @ scores - value), int(iterations), status)
+
+
+def fit_weighted_intercept_logistic(mu_a, mu_d, r_a, outcomes, weights, *, clip=1e-6,
+                                    tolerance=1e-10) -> Fluctuation:
+    """Bounded logistic weighted-intercept TMLE for binary endpoints (LBW, VLBW): :func:`fit_weighted_intercept`."""
+    return fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, "logistic", clip=clip, tolerance=tolerance)
+
+
 def cv_tmle(nuisances: OOFNuisances, outcomes: LoadedData, weights: Mapping[str, float],
             likelihood: str, spec: EstimandSpec, *, split: SplitManifest,
             policy: ShiftOrStayPolicy, population: Mapping[str, float] | None = None) -> TargetingResult:

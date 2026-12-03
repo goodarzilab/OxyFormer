@@ -89,8 +89,10 @@ def test_simulation_is_seeded_heteroskedastic_and_baseline_ignores_exposure():
     states = np.repeat(['01', '02'], 200)
     y = X[:, 0] + (states == '02') * 2.0 + rng.normal(0, 0.1, 400)
     m0 = sb.fit_baseline_m0(X, states, y, n_estimators=30)
-    with pytest.raises(ContractError, match='lack out-of-bag predictions'):
-        sb.fit_baseline_m0(np.zeros((100, 1)), np.repeat('01', 100), np.full(100, 10.0), n_estimators=1)
+    # One tree leaves rows without OOB predictions: sklearn warns, and the guard then refuses the fit.
+    with pytest.warns(UserWarning, match='do not have OOB scores'):
+        with pytest.raises(ContractError, match='lack out-of-bag predictions'):
+            sb.fit_baseline_m0(np.zeros((100, 1)), np.repeat('01', 100), np.full(100, 10.0), n_estimators=1)
     assert m0.shape == (400,) and np.corrcoef(m0, y)[0, 1] > 0.8
 
 
@@ -169,10 +171,13 @@ def test_suite_b_record_reads_state_cr1_t_from_a_within_state_score():
     assert rec['est'] == score['one_step']['per_mmhg']
     assert rec['se']['state_cr1_t'] == score['one_step']['se_state_cr1_per_mmhg']
     assert rec['crit']['state_cr1_t'] == score['one_step']['t_crit_state_cr1']
+    assert rec['se']['state_cr1_unfloored_t'] == score['one_step']['se_state_cr1_unfloored_per_mmhg']
+    assert rec['se']['state_cr1_t'] >= max(rec['se']['cluster'], rec['se']['sp100'])     # cluster/Conley floor
+    assert rec['df']['state_cr1_t'] >= 1.0
     ev = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', min_reps=1)
     assert ev['n_ok'] == 1 and ev['coverage'] == float(abs(rec['est']) <= rec['crit']['state_cr1_t']
                                                        * rec['se']['state_cr1_t'])
-    ev_st = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', se_key='state_cr1_state_df_t', min_reps=1)
+    ev_st = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', se_key='state_cr1_unfloored_t', min_reps=1)
     assert ev_st['n_ok'] == 1 and ev_st['n_numerical_failure'] == 0
 
 
@@ -204,3 +209,22 @@ def test_new_modules_import_without_tabicl_torch_or_wandb():
             'heavy = {"tabicl", "torch", "wandb"} & set(sys.modules); assert not heavy, heavy')
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
     subprocess.run([sys.executable, '-c', code], check=True, env=env)
+
+
+def test_interval_calibration_gate_catches_critical_value_tail_explosions():
+    """Audit C1: the SE/SD gate ignored t_crit, so df < 1 draws (max t_crit 6.15e8) passed it unnoticed."""
+    base = records(1000, seed=4, crit=ws.Z95)
+    ok = sb.evaluate_release_gates(base, scenario='SB2_nonlinear_interact')
+    assert ok['gates']['interval_calibration'] and 0.9 <= ok['mean_halfwidth_over_z_sd'] <= 1.15
+    assert ok['max_t_crit'] == pytest.approx(ws.Z95) and ok['thresholds']['interval_calibration'][
+        'max_t_crit_below'] == 20.0
+    exploded = [dict(r, crit=dict(state_cr1_t=6.15e8)) if i == 17 else r for i, r in enumerate(base)]
+    ev = sb.evaluate_release_gates(exploded, scenario='SB2_nonlinear_interact')
+    assert ev['gates']['se_over_sd'] and ev['gates']['coverage']               # what the old gates saw
+    assert not ev['gates']['interval_calibration'] and ev['verdict'] == 'FAIL' and ev['max_t_crit'] == 6.15e8
+    wide = [dict(r, crit=dict(state_cr1_t=12.706)) for r in base]              # every draw at df = 1
+    ev_wide = sb.evaluate_release_gates(wide, scenario='SB1_null_spatial')
+    assert ev_wide['max_t_crit'] < 20 and ev_wide['mean_halfwidth_over_z_sd'] > 6
+    assert not ev_wide['gates']['interval_calibration'] and ev_wide['verdict'] == 'FAIL'
+    md = sb.format_release_gate_markdown([ok, ev])
+    assert 't*SE/(z*SD)' in md and '6.15e+08' in md

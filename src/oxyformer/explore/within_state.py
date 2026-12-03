@@ -30,11 +30,23 @@ module packages the cross-fitted one-step runner for that estimand:
   'inner_ensemble'``), matching the context size Platt was fitted on; the
   legacy full-data refit stays available as ``'final_refit'``;
 * inference and reporting: one-step and Hajek estimates, iid, county-clustered
-  and spatial Conley standard errors, state-clustered ``CR1 + t(G_eff - 1)``
-  intervals (:func:`compute_state_cluster_inference`), influence concentration, and the
-  permanent reporting invariants (per-fold plug-in versus EIF correction,
-  landing ESS, maximum ratio, delivered rather than nominal shift)
-  (:func:`compute_conley_inference`, :func:`score_within_state_estimate`).
+  and spatial Conley standard errors of the per-mmHg *ratio* influence function
+  (the delivered shift is estimated, never treated as fixed), state-clustered
+  ``CR1 + t`` intervals on outcome-blind design-based Riesz-mass degrees of
+  freedom with a cluster/Conley SE floor (:func:`compute_state_cluster_inference`,
+  :func:`design_cluster_dof`), influence concentration, and the permanent
+  reporting invariants (per-fold plug-in versus EIF correction, landing ESS,
+  maximum ratio, delivered rather than nominal shift)
+  (:func:`compute_conley_inference`, :func:`score_within_state_estimate`);
+* an outcome-blind, target-weighted density-ratio calibration gate over every
+  origin learner (:func:`evaluate_ratio_gate`, :func:`select_g_learner`) that sets
+  each run's ``inference_tier``, and multi-seed permutation nulls
+  (:func:`summarize_null_draws`).
+
+Milestone D audit remediation (``brood-conclave`` 2026-12-03, items C1, C7, C8, C9):
+support is aligned with the target-law training pool, ``df`` no longer depends on
+realized squared scores, delivered-shift uncertainty enters every SE through the
+ratio influence function, and the ratio gate is frozen before any outcome is read.
 
 ``tabicl``, ``torch`` and ``wandb`` are imported only when a TabICL learner is
 built or a real run starts, so the module imports and its offline tests run
@@ -83,7 +95,15 @@ Z95 = 1.959964
 CONLEY_BANDWIDTHS_KM = (50.0, 100.0, 250.0)
 EARTH_RADIUS_KM = 6371.0088
 NULL_SEED = 20261127
+N_NULL_PERMS_PRODUCTION = 20          # production runners; library default n_null_perms = 1 keeps tests fast
 MIN_STRATUM_ROWS = 20
+# Design-based state CR1 + t: G*_design is floored at 2, so df = G* - 1 >= 1 and t_crit <= t_{0.975}(1).
+DF_EFF_FLOOR = 2.0
+# Outcome-blind ratio gate (audit C8). The |kappa| cap and the tail-balance values are reported flags only.
+RATIO_GATE_THRESHOLDS = dict(min_platt_slope=0.0, max_mass_error=0.10, max_shift_balance_error=0.20,
+                             min_nu2_orth=0.0, kappa_flag_cap=0.25, tail_offsets_mmhg=(4.0, 2.0),
+                             balance_tie_tolerance=0.01)
+INFERENCE_TIERS = ('doubly_robust', 'descriptive_plugin_only')
 
 TABICL_REPOSITORY = 'jingang/TabICL'
 TABICL_REVISION = '4dcd344ece2c00be9e831fdd35bed57b5ad83e19'
@@ -123,6 +143,12 @@ class WithinStateSupport:
     delta: float
     caliper: float
     zero_iqr_mode: str = 'unit_scale'
+    align_destination_to_target: bool = False
+    moved_unaligned: np.ndarray | None = None   # legacy pool-occupancy path rule (diagnostic census only)
+
+    @property
+    def n_movers_unaligned(self) -> int:
+        return int((self.moved if self.moved_unaligned is None else self.moved_unaligned).sum())
 
     @property
     def n_targets(self) -> int:
@@ -156,7 +182,8 @@ def covariate_scales(X: np.ndarray) -> np.ndarray:
 def compute_within_state_support(
     a: np.ndarray, X: np.ndarray, states: np.ndarray, query: np.ndarray | None = None, *,
     delta: float = 2.0, caliper: float = 2.0, bin_width: float = 1.0, min_bin_tracts: int = 2,
-    zero_iqr_mode: Literal['unit_scale', 'exact'] = 'unit_scale',
+    zero_iqr_mode: Literal['unit_scale', 'exact'] = 'unit_scale', align_destination_to_target: bool = True,
+    comparator_groups: np.ndarray | None = None,
 ) -> WithinStateSupport:
     """Interior-bin support inside each state; reads exposure and covariates only.
 
@@ -165,13 +192,29 @@ def compute_within_state_support(
     ``caliper * IQR`` (L-infinity). A neighbour bin ``b = floor(a / bin_width)`` is
     occupied when ``first < b < last`` over the neighbour bins and it holds at least
     ``min_bin_tracts`` neighbours (``design/support.py`` rules; tails are never
-    support). The query is supported when its own bin is occupied, and moves when
-    every bin from its own to ``floor((a + delta) / bin_width)`` is occupied
-    (``support.recheck_support``'s path rule); otherwise it stays.
+    support). The query is supported (a target) when its own bin is occupied. This
+    target set is computed once on the whole interior pool and then frozen: it is
+    never iterated to a fixed point, which would peel off the outer bins until no
+    target remained.
+
+    Movers (audit C7). The density ratio is fitted on *targets* only (the target-law
+    training pool), so with ``align_destination_to_target=True`` (default) a target
+    moves only when every bin from its own to ``floor((a + delta) / bin_width)`` is an
+    occupied pool bin *and* holds at least ``min_bin_tracts`` **target** neighbours
+    (same state, missingness pattern and caliper). No mover can then land in a bin
+    with fewer than ``min_bin_tracts`` target-law comparators. ``False`` restores the
+    legacy pool-only path rule (``support.recheck_support``), which is always kept in
+    ``moved_unaligned`` for the census; aligned movers are a subset of it.
 
     ``query`` marks the rows to classify (default: all). Only rows with a finite
     exposure form the pool: they alone are neighbours and set the IQR scales. A row
     without exposure is outside the atlas; it can never stand in for a tail bin.
+
+    ``comparator_groups`` (optional, aligned with the rows) names a persistent unit
+    such as a physical survey PSU observed in several years: rows of the query's own
+    group are never its neighbours, and a bin's occupancy counts distinct groups, so
+    one site's repeated records cannot replicate a bin. ``None`` makes every row its
+    own group (the default rule).
 
     ``zero_iqr_mode`` sets the rule for a covariate whose pool IQR is zero:
     ``'unit_scale'`` (default, the verified exploratory census code) uses scale 1.0,
@@ -185,6 +228,12 @@ def compute_within_state_support(
     query = np.ones(n, dtype=bool) if query is None else np.asarray(query, dtype=bool)
     require(X.ndim == 2 and X.shape[0] == n and states.shape == (n,) and query.shape == (n,),
             'support inputs are misaligned')
+    if comparator_groups is None:
+        groups = np.arange(n)
+    else:
+        comparator_groups = np.asarray(comparator_groups)
+        require(comparator_groups.shape == (n,), 'comparator groups are misaligned')
+        groups = np.unique(comparator_groups.astype(str), return_inverse=True)[1].reshape(-1)
     pool = np.isfinite(a)
     require(pool[query].all(), 'support queries require finite exposures')
     require(not np.isinf(X).any(), 'support covariates must be finite or missing')
@@ -204,32 +253,60 @@ def compute_within_state_support(
     bins = np.zeros(n, dtype=np.int64)
     bins[pool] = np.floor(a[pool] / bin_width).astype(np.int64)
     supported = np.zeros(n, dtype=bool)
-    moved = np.zeros(n, dtype=bool)
+    moved_pool = np.zeros(n, dtype=bool)
 
+    def neighbours(q: int, rows: np.ndarray, eligible: np.ndarray) -> np.ndarray:
+        candidates = rows[eligible[rows] & (pattern[rows] == pattern[q]) & (groups[rows] != groups[q])]
+        if len(candidates) == 0:
+            return candidates
+        observed = ~missing[q]
+        diff = np.abs(X[np.ix_(candidates, observed)] - X[q, observed])
+        return candidates[(diff <= tolerance[observed]).all(axis=1)]
+
+    def bin_counts(rows: np.ndarray) -> dict[int, int]:
+        """Distinct comparator groups per bin (rows when every row is its own group)."""
+        if comparator_groups is None:
+            values, counts = np.unique(bins[rows], return_counts=True)
+        else:
+            pairs = np.unique(np.column_stack([bins[rows], groups[rows]]), axis=0)
+            values, counts = np.unique(pairs[:, 0], return_counts=True)
+        return {int(b): int(c) for b, c in zip(values, counts)}
+
+    # Pass 1: targets and legacy movers on the whole interior pool; the target set is frozen here.
+    occupied_of: dict[int, set[int]] = {}
     for state in np.unique(states):
         rows = np.flatnonzero(states == state)
         for q in rows[query[rows]]:
-            candidates = rows[pool[rows] & (pattern[rows] == pattern[q]) & (rows != q)]
-            if len(candidates) == 0:
+            near = neighbours(q, rows, pool)
+            if len(near) == 0:
                 continue
-            observed = ~missing[q]
-            diff = np.abs(X[np.ix_(candidates, observed)] - X[q, observed])
-            near = (diff <= tolerance[observed]).all(axis=1)
-            neighbour_bins = bins[candidates[near]]
-            if len(neighbour_bins) == 0:
-                continue
+            neighbour_bins = bins[near]
             first, last = int(neighbour_bins.min()), int(neighbour_bins.max())
-            values, counts = np.unique(neighbour_bins, return_counts=True)
-            occupied = {int(b) for b, c in zip(values, counts) if first < b < last and c >= min_bin_tracts}
+            occupied = {b for b, c in bin_counts(near).items() if first < b < last and c >= min_bin_tracts}
             origin = int(bins[q])
             if origin not in occupied:
                 continue
             supported[q] = True
+            occupied_of[int(q)] = occupied
             destination = int(floor((a[q] + delta) / bin_width))
-            moved[q] = all(b in occupied for b in range(origin, destination + 1))
+            moved_pool[q] = all(b in occupied for b in range(origin, destination + 1))
+
+    moved = moved_pool.copy()
+    if align_destination_to_target:
+        # Pass 2: every path bin must also hold >= min_bin_tracts target-law comparators of the query.
+        moved[:] = False
+        for state in np.unique(states):
+            rows = np.flatnonzero(states == state)
+            for q in rows[supported[rows] & moved_pool[rows]]:
+                target_counts = bin_counts(neighbours(q, rows, supported))
+                origin, destination = int(bins[q]), int(floor((a[q] + delta) / bin_width))
+                moved[q] = all(b in occupied_of[int(q)] and target_counts.get(b, 0) >= min_bin_tracts
+                               for b in range(origin, destination + 1))
 
     return WithinStateSupport(supported=supported, moved=moved, scales=scales, zero_iqr_columns=zero_iqr,
-                              delta=float(delta), caliper=float(caliper), zero_iqr_mode=zero_iqr_mode)
+                              delta=float(delta), caliper=float(caliper), zero_iqr_mode=zero_iqr_mode,
+                              align_destination_to_target=bool(align_destination_to_target),
+                              moved_unaligned=moved_pool)
 
 
 # ---------------------------------------------------------------------------
@@ -752,59 +829,253 @@ def compute_conley_inference(eif_centered: np.ndarray, counties: np.ndarray,
     return out
 
 
-def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray, *,
-                                    g_eff_df: float | None = None) -> dict:
-    """State-clustered SE of the mean of ``eif_centered`` with a ``CR1 + t(df_eff - 1)`` interval.
+def _normalised_target_weights(weights: np.ndarray | None, n: int) -> np.ndarray:
+    if weights is None:
+        return np.full(n, 1.0 / n)
+    w = np.asarray(weights, dtype=np.float64)
+    require(w.shape == (n,) and np.isfinite(w).all() and (w >= 0).all() and w.sum() > 0,
+            'target weights must be finite, nonnegative and aligned with a positive sum')
+    return w / w.sum()
 
-    ``U_s = sum_{i in s} eif_centered_i``, ``D = sum_s U_s^2``, ``se_state = sqrt(D) / n``,
-    ``s_max_state = max_s U_s^2 / D`` and ``g_eff_state = 1 / sum_s (U_s^2 / D)^2``. The
-    effective degrees of freedom are ``g_eff_state`` (or ``min(g_eff_df, g_eff_state)`` when an
-    optional tighter ``g_eff_df`` bound is supplied, so state-clustered inference never
-    overstates the independent information available across states). When ``df_eff > 1``:
-    ``se_state_cr1 = se_state * sqrt(df_eff / (df_eff - 1))`` and ``t_crit`` is the 0.975
-    quantile of Student t on ``df_eff - 1`` degrees of freedom. With fewer than two states
-    or ``D == 0`` the state variance is degenerate: ``g_eff_state``, ``se_state_cr1`` and
-    ``t_crit`` are ``None``.
+
+def design_cluster_dof(states: np.ndarray, *, weights: np.ndarray | None = None,
+                       r_a: np.ndarray | None = None) -> dict:
+    """Outcome-blind design-based effective number of clusters ``G*_design`` (audit C1).
+
+    Riesz mass per cluster ``v_s = sum_{i in s} q_i^2 (r_a_i - 1)^2`` with ``q`` the
+    normalised target weights (uniform by default) and ``r_a`` the estimator's density
+    ratio, and ``G*_design = 1 / sum_s (v_s / sum_h v_h)^2``. It reads the design (target
+    weights and the outcome-blind ratio) only, never ``Y`` or a realized score, so the
+    ``df`` it implies cannot co-vary with the SE it scales. When ``sum_s v_s <= 0`` (e.g.
+    ``r_a == 1``) or ``r_a`` is not given it falls back to the equal-target state weight
+    mass ``v_s = sum_{i in s} q_i``.
+    """
+    states = np.asarray(states).astype(str)
+    n = len(states)
+    require(n > 0 and states.ndim == 1, 'design dof inputs are misaligned')
+    q = _normalised_target_weights(weights, n)
+    _, inverse = np.unique(states, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    v, source = None, 'target_mass'
+    if r_a is not None:
+        r_a = np.asarray(r_a, dtype=np.float64)
+        require(r_a.shape == (n,) and np.isfinite(r_a).all(), 'design dof ratios are misaligned or nonfinite')
+        v = np.bincount(inverse, weights=q ** 2 * (r_a - 1.0) ** 2)
+        source = 'riesz_mass'
+    if v is None or not float(v.sum()) > 0.0:
+        v, source = np.bincount(inverse, weights=q), 'target_mass'
+    shares = v / float(v.sum())
+    return dict(g_star_design=float(1.0 / np.sum(shares ** 2)), design_mass_source=source,
+                s_max_design=float(shares.max()), n_clusters=int(len(v)))
+
+
+def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray, *,
+                                    weights: np.ndarray | None = None, r_a: np.ndarray | None = None,
+                                    se_floor: float | None = None) -> dict:
+    """State-clustered SE of the mean of ``eif_centered`` with a design-based ``CR1 + t`` interval.
+
+    ``U_s = sum_{i in s} eif_centered_i``, ``D = sum_s U_s^2``, ``se_state = sqrt(D) / n`` and
+    the realized concentration ``g_eff_state_realized = 1 / sum_s (U_s^2 / D)^2`` (diagnostic
+    only: it co-varies with ``se_state``, which made the old ``t(g_eff_state - 1)`` interval
+    explode whenever one state dominated the realized scores).
+
+    Degrees of freedom (audit C1) come from :func:`design_cluster_dof` on ``weights`` and
+    ``r_a``: ``df_eff = max(G*_design, 2)`` and ``df = min(df_eff - 1, n_states - 1)``, so
+    ``df >= 1`` and ``t_crit = t_{0.975}(df) <= 12.706``; ``df < 1`` cannot occur. The CR1
+    SE is ``se_state_cr1_unfloored = se_state * sqrt(df_eff / df)`` and the reported
+    ``se_state_cr1 = max(se_state_cr1_unfloored, se_floor)``, where callers pass the
+    cluster/Conley SE of the same influence function as ``se_floor``. With fewer than two
+    states the state variance is degenerate: ``se_state_cr1`` and ``t_crit`` are ``None``.
+    A zero state variance with at least two states gives ``se_state_cr1 = max(0, se_floor)``.
     """
     eif_centered = np.asarray(eif_centered, dtype=np.float64)
     states = np.asarray(states).astype(str)
     n = len(eif_centered)
     require(n > 0 and states.shape == (n,), 'state inference inputs are misaligned')
+    require(se_floor is None or (np.isfinite(se_floor) and se_floor >= 0), 'se_floor must be finite and >= 0')
     _, inverse = np.unique(states, return_inverse=True)
-    U = np.bincount(inverse, weights=eif_centered)
+    U = np.bincount(inverse.reshape(-1), weights=eif_centered)
     G, D = int(len(U)), float(np.sum(U ** 2))
-    degenerate = G < 2 or D <= 0.0
     shares = np.zeros_like(U) if D <= 0.0 else U ** 2 / D
-    g_eff_state = None if degenerate else float(1.0 / np.sum(shares ** 2))
-    if degenerate:
-        df_eff, df_source = None, 'g_eff_state'
-    elif g_eff_df is None or float(g_eff_df) >= g_eff_state:
-        df_eff, df_source = g_eff_state, 'g_eff_state'
-    else:
-        df_eff, df_source = float(g_eff_df), 'g_eff_df'
+    realized = None if G < 2 or D <= 0.0 else float(1.0 / np.sum(shares ** 2))
+    design = design_cluster_dof(states, weights=weights, r_a=r_a)
     se_state = float(np.sqrt(D) / n)
-    se_cr1 = t_crit = None
-    if not degenerate and df_eff is not None and np.isfinite(df_eff) and df_eff > 1.0:
-        se_cr1 = float(se_state * np.sqrt(df_eff / (df_eff - 1.0)))
-        t_crit = float(student_t.ppf(0.975, df_eff - 1.0))
-    return dict(n_states=G, se_state=se_state, s_max_state=float(shares.max()) if G else 0.0,
-                g_eff_state=g_eff_state, df_eff=df_eff, df_source=df_source,
-                se_state_cr1=se_cr1, t_crit=t_crit)
+    floor_value = None if se_floor is None else float(se_floor)
+    out = dict(n_states=G, se_state=se_state, s_max_state=float(shares.max()) if G else 0.0,
+               g_eff_state_realized=realized, g_star_design=design['g_star_design'],
+               design_mass_source=design['design_mass_source'], s_max_design=design['s_max_design'],
+               df_source=f'design_{design["design_mass_source"]}', df_eff=None, df=None, df_floored=None,
+               se_state_cr1_unfloored=None, se_cluster_floor=floor_value, se_floor_binding=None,
+               se_state_cr1=None, t_crit=None)
+    if G < 2:
+        return out
+    df = min(max(design['g_star_design'], DF_EFF_FLOOR) - 1.0, G - 1.0)
+    df_eff = df + 1.0
+    unfloored = float(se_state * np.sqrt(df_eff / df))
+    se_cr1 = unfloored if floor_value is None else max(unfloored, floor_value)
+    out.update(df_eff=float(df_eff), df=float(df), df_floored=bool(design['g_star_design'] < DF_EFF_FLOOR),
+               se_state_cr1_unfloored=unfloored, se_floor_binding=bool(floor_value is not None
+                                                                       and floor_value > unfloored),
+               se_state_cr1=float(se_cr1), t_crit=float(student_t.ppf(0.975, df)))
+    return out
 
 
-def _state_cr1_block(psi: float, eif_centered: np.ndarray, states: np.ndarray, g_eff_county: float,
-                     per_mmhg: Callable[[float], float]) -> dict:
-    """Per-mmHg state ``CR1 + t(G_eff_state - 1)`` keys for one estimator (capped at state ``G_eff``)."""
-    inf = compute_state_cluster_inference(eif_centered, states, g_eff_df=g_eff_county)
-    state_df = compute_state_cluster_inference(eif_centered, states)
-    inf.update(se_state_cr1_state_df=state_df['se_state_cr1'], t_crit_state_df=state_df['t_crit'])
+def _state_cr1_block(beta: float, u_ratio: np.ndarray, states: np.ndarray, r_a: np.ndarray,
+                     inference: Mapping[str, Any], *, u_fixed: np.ndarray | None = None,
+                     inference_fixed: Mapping[str, Any] | None = None) -> dict:
+    """Per-mmHg state ``CR1 + t`` keys for one estimator on its ratio influence ``u_ratio``.
+
+    ``df`` is design-based (:func:`design_cluster_dof` on uniform target weights and the
+    estimator's ``r_a``) and the CR1 SE is floored at ``max(se_cluster, se_sp100)`` of the
+    same influence function (``inference``), so a state interval is never narrower than the
+    municipal/county or 100 km Conley interval. ``u_fixed`` (the fixed-dose influence
+    divided by the delivered shift) adds the diagnostic ``se_fixed_dose_state_cr1_per_mmhg``.
+    """
+    floor = max(float(inference['se_cluster']), float(inference['se_spatial_100km']))
+    inf = compute_state_cluster_inference(u_ratio, states, r_a=r_a, se_floor=floor)
     se, t = inf['se_state_cr1'], inf['t_crit']
-    opt = lambda v: None if v is None else per_mmhg(v)  # noqa: E731
-    return dict(se_state_per_mmhg=per_mmhg(inf['se_state']), se_state_cr1_per_mmhg=opt(se),
-                t_crit_state_cr1=t, g_eff_state=inf['g_eff_state'],
-                se_state_cr1_state_df_per_mmhg=opt(inf['se_state_cr1_state_df']),
-                ci95_state_cr1_t_per_mmhg=None if se is None else [per_mmhg(psi - t * se), per_mmhg(psi + t * se)],
-                state_inference=inf)
+    block = dict(se_state_per_mmhg=inf['se_state'], se_state_cr1_per_mmhg=se,
+                 se_state_cr1_unfloored_per_mmhg=inf['se_state_cr1_unfloored'], se_cluster_floor_per_mmhg=floor,
+                 t_crit_state_cr1=t, df_state_cr1=inf['df'], g_star_design=inf['g_star_design'],
+                 g_eff_state_realized=inf['g_eff_state_realized'],
+                 ci95_state_cr1_t_per_mmhg=None if se is None else [beta - t * se, beta + t * se],
+                 state_inference=inf)
+    if u_fixed is not None and inference_fixed is not None:
+        floor_fixed = max(float(inference_fixed['se_cluster']), float(inference_fixed['se_spatial_100km']))
+        fixed = compute_state_cluster_inference(u_fixed, states, r_a=r_a, se_floor=floor_fixed)
+        block['se_fixed_dose_state_cr1_per_mmhg'] = fixed['se_state_cr1']
+    return block
+
+
+def riesz_diagnostics(r_a: np.ndarray, r_d: np.ndarray, weights: np.ndarray | None = None) -> dict:
+    """Outcome-blind Riesz-representer summaries of one density ratio under target weights ``q``.
+
+    ``nu2_plug = E_q[(r_a - 1)^2]``, ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2]`` (the
+    orthogonal Riesz norm; ``0`` for the constant ``r == 1``), ``uLSIF = E_q[r_a^2 - 2 r_d]
+    = -1 - nu2_orth`` and ``kappa = E_q[r_d] / E_q[r_a^2] - 1``. ``r_d`` is the ratio at the
+    shifted point (``r_a`` for rows that stay).
+    """
+    r_a, r_d = np.asarray(r_a, dtype=np.float64), np.asarray(r_d, dtype=np.float64)
+    require(r_a.shape == r_d.shape and r_a.ndim == 1 and len(r_a) > 0, 'ratio diagnostics are misaligned')
+    q = _normalised_target_weights(weights, len(r_a))
+    nu2_orth = float(q @ (2.0 * (r_d - r_a) - (r_a - 1.0) ** 2))
+    second = float(q @ r_a ** 2)
+    kappa = float(q @ r_d) / second - 1.0 if second > 0 else None
+    return dict(nu2_plug=float(q @ (r_a - 1.0) ** 2), nu2_orth=nu2_orth, ulsif=float(q @ (r_a ** 2 - 2.0 * r_d)),
+                kappa=kappa, abs_kappa=None if kappa is None else abs(kappa))
+
+
+def _tail_balance(a: np.ndarray, a_d: np.ndarray, r_a: np.ndarray, q: np.ndarray, threshold: float,
+                  lower: bool) -> dict:
+    """Target-mass change in one tail under the shift versus under the ratio reweighting."""
+    tail = (lambda x: x <= threshold) if lower else (lambda x: x >= threshold)  # noqa: E731
+    base, shifted = float(q @ tail(a)), float(q @ tail(a_d))
+    reweighted = float(q @ (r_a * tail(a)))
+    shift_change, ratio_change = shifted - base, reweighted - base
+    return dict(threshold_mmhg=float(threshold), target_mass=base, shift_change=shift_change,
+                ratio_change=ratio_change,
+                fraction_reproduced=ratio_change / shift_change if shift_change != 0 else None)
+
+
+def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shifted: np.ndarray, *,
+                        weights: np.ndarray | None = None, platt_slopes: Sequence[float] = (),
+                        learner: str | None = None,
+                        thresholds: Mapping[str, Any] = RATIO_GATE_THRESHOLDS) -> dict:
+    """Frozen outcome-blind, target-weighted calibration gate for one origin learner (audit C8).
+
+    Reads target exposures ``a``, their policy values ``a_shifted = d(A, X)``, the
+    cross-fitted ratios ``r_a`` (factual) and ``r_d`` (at the shifted point) and the
+    per-outer-fold Platt slopes; never ``Y``. With ``q`` the normalised target weights:
+
+    * ``platt_slope_positive``: every outer-fold Platt slope ``> 0`` (an inverted origin
+      classifier fails);
+    * ``mass``: ``|E_q[r_a] - 1| <= 0.10``;
+    * ``centered_shift_balance``: ``|E_q[(r_a - 1)(A - E_q[A])] / E_q[d(A, X) - A] - 1| <= 0.20``
+      (the reweighted mean exposure moves by the delivered shift);
+    * ``nu2_orth_positive``: ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2] = -1 - uLSIF > 0``,
+      i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss.
+
+    ``passed`` requires all four. Reported but never gating: ``kappa = E_q[r_d] / E_q[r_a^2]
+    - 1`` with the flag ``abs_kappa_within_cap`` (``|kappa| <= 0.25``), ``uLSIF``, and the
+    lower/upper tail balance at ``min(A) + 4`` / ``+ 2`` and ``max(A) - 4`` / ``- 2`` mmHg
+    (``fraction_reproduced`` is the ratio's tail-mass change over the shift's).
+    """
+    r_a, r_d = np.asarray(r_a, dtype=np.float64), np.asarray(r_d, dtype=np.float64)
+    a, a_d = np.asarray(a, dtype=np.float64), np.asarray(a_shifted, dtype=np.float64)
+    n = len(r_a)
+    require(n > 0 and r_a.shape == r_d.shape == a.shape == a_d.shape, 'ratio gate inputs are misaligned')
+    require(np.isfinite(r_a).all() and np.isfinite(r_d).all() and np.isfinite(a).all() and np.isfinite(a_d).all(),
+            'ratio gate inputs must be finite')
+    q = _normalised_target_weights(weights, n)
+    slopes = [float(s) for s in platt_slopes]
+    mean_r = float(q @ r_a)
+    a_bar = float(q @ a)
+    delivered = float(q @ (a_d - a))
+    centered = float(q @ ((r_a - 1.0) * (a - a_bar)))
+    balance_ratio = centered / delivered if delivered != 0 else None
+    balance_error = abs(balance_ratio - 1.0) if balance_ratio is not None else None
+    riesz = riesz_diagnostics(r_a, r_d, q)
+    t = dict(thresholds)
+    checks = dict(
+        platt_slope_positive=bool(slopes) and min(slopes) > t['min_platt_slope'],
+        mass=abs(mean_r - 1.0) <= t['max_mass_error'],
+        centered_shift_balance=balance_error is not None and balance_error <= t['max_shift_balance_error'],
+        nu2_orth_positive=riesz['nu2_orth'] > t['min_nu2_orth'])
+    lo, hi = float(a.min()), float(a.max())
+    tails = {}
+    for offset in t['tail_offsets_mmhg']:
+        tails[f'lower_min_plus_{offset:g}mmHg'] = _tail_balance(a, a_d, r_a, q, lo + offset, lower=True)
+        tails[f'upper_max_minus_{offset:g}mmHg'] = _tail_balance(a, a_d, r_a, q, hi - offset, lower=False)
+    return dict(learner=learner, outcome_blind=True, passed=bool(all(checks.values())),
+                checks={k: bool(v) for k, v in checks.items()}, n=n, n_folds=len(slopes), platt_slopes=slopes,
+                min_platt_slope=min(slopes) if slopes else None, weighted_mean_r_a=mean_r,
+                mass_error=abs(mean_r - 1.0), delivered_shift_q=delivered, centered_shift_moment=centered,
+                shift_balance_ratio=balance_ratio, shift_balance_error=balance_error, **riesz,
+                abs_kappa_within_cap=None if riesz['abs_kappa'] is None
+                else bool(riesz['abs_kappa'] <= t['kappa_flag_cap']),
+                tail_balance=tails, thresholds={k: (list(v) if isinstance(v, tuple) else v) for k, v in t.items()})
+
+
+def select_g_learner(gates: Mapping[str, Mapping[str, Any]], *,
+                     tie_tolerance: float = RATIO_GATE_THRESHOLDS['balance_tie_tolerance']) -> dict:
+    """Rank the gate-passing learners; ``inference_tier`` is ``'descriptive_plugin_only'`` when none passes.
+
+    Passing learners are ranked by centered shift-balance error; learners within
+    ``tie_tolerance`` of the best remaining error are tied and ordered by held-out
+    ``uLSIF`` (lower is better), then by name. The first is ``selected_g_learner`` and the
+    tier is ``'doubly_robust'``. A failing learner is never ranked, whatever its ``uLSIF``.
+    """
+    remaining = sorted(name for name, g in gates.items() if g['passed'])
+    ranking = []
+    while remaining:
+        best = min(gates[name]['shift_balance_error'] for name in remaining)
+        tied = [name for name in remaining if gates[name]['shift_balance_error'] <= best + tie_tolerance]
+        pick = min(tied, key=lambda name: (gates[name]['ulsif'], gates[name]['shift_balance_error'], name))
+        ranking.append(pick)
+        remaining.remove(pick)
+    return dict(selected_g_learner=ranking[0] if ranking else None,
+                inference_tier=INFERENCE_TIERS[0] if ranking else INFERENCE_TIERS[1], ranking=ranking,
+                failing=sorted(name for name, g in gates.items() if not g['passed']),
+                tie_tolerance=float(tie_tolerance))
+
+
+def summarize_null_draws(draws: Sequence[float], seeds: Sequence[int], observed: float | None,
+                         observed_label: str | None = None) -> dict:
+    """Permutation reference distribution of null per-mmHg estimates (one per seed).
+
+    ``p_two_sided = (1 + #{|draw| >= |observed|}) / (1 + B)`` (``None`` without an observed
+    estimate); ``sd_per_mmhg`` uses ``ddof=1`` and is ``None`` for a single draw, which is a
+    falsification check, not a reference distribution.
+    """
+    d = np.asarray(draws, dtype=np.float64)
+    require(len(d) > 0 and len(d) == len(seeds) and np.isfinite(d).all(), 'null draws are empty or nonfinite')
+    p = None
+    if observed is not None and np.isfinite(observed):
+        p = float((1 + int(np.sum(np.abs(d) >= abs(float(observed))))) / (1 + len(d)))
+    return dict(n_perms=int(len(d)), mean_per_mmhg=float(d.mean()),
+                sd_per_mmhg=float(d.std(ddof=1)) if len(d) > 1 else None, p_two_sided=p,
+                observed_per_mmhg=None if observed is None else float(observed), observed_label=observed_label,
+                draws=[float(v) for v in d], seeds=[int(s) for s in seeds])
 
 
 def _landing_ess(r_a: np.ndarray) -> tuple[float, float]:
@@ -828,19 +1099,30 @@ def score_within_state_estimate(
     flags: np.ndarray | None = None, *, moved: np.ndarray | None = None, delta: float | None = None,
     states: np.ndarray | None = None,
 ) -> dict:
-    """One-step and Hajek estimates with every permanent reporting invariant.
+    """One-step and Hajek estimates per delivered mmHg with every permanent reporting invariant.
 
-    ``psi = mean(mu_d - mu_a + (r_a - 1)(y - mu_a))``; per-mmHg values divide by the
-    delivered shift. Flag strata (USALEEP abridged life-table flag 1 vs 3) are post-hoc
-    descriptive only; the flag is never a model feature. Each stratum is normalised by
-    the shift delivered within it, ``delta * mean(moved[stratum])``, when ``moved`` and
-    ``delta`` are given (``None`` per-mmHg values when nothing in the stratum moves);
-    without them every row is taken to receive ``delivered_shift``.
+    ``psi = mean(mu_d - mu_a + (r_a - 1)(y - mu_a))`` and ``beta = psi / s_bar`` with the
+    delivered shift ``s_bar = mean(s)``, ``s_i = delta * moved_i`` (every row receives
+    ``delivered_shift`` when ``moved`` / ``delta`` are not given). Flag strata (USALEEP
+    abridged life-table flag 1 vs 3) are post-hoc descriptive only; the flag is never a model
+    feature. Each stratum is normalised by the shift delivered within it (``None`` per-mmHg
+    values when nothing in the stratum moves).
 
-    When ``states`` (aligned with the rows) is given, the one-step and Hajek blocks also
-    carry state-clustered ``CR1 + t(G_eff - 1)`` inference with ``G_eff`` the county
-    concentration of that estimator (:func:`compute_state_cluster_inference`), plus the
-    state-``G_eff`` variant ``se_state_cr1_state_df_per_mmhg``.
+    Variance (audit C9). ``s_bar`` is estimated from the same rows, so every SE (iid,
+    county-clustered, Conley 50/100/250 km and state ``CR1 + t``) aggregates the ratio
+    influence function ``u_i = (phi_i - beta s_i) / s_bar`` (one-step) or
+    ``[(phi^H_i - psi^H) - beta^H (s_i - s_bar)] / s_bar`` (Hajek), matching
+    ``anchors.per_mmhg_influence`` and :func:`_robustness_blocks`' ``loo_state``. A
+    zero-noise linear shift ``phi = beta s`` therefore has SE exactly 0. ``inference`` holds
+    these per-mmHg SEs; the legacy fixed-dose SEs (numerator SE / ``s_bar``, valid only for a
+    fixed-geography target) are kept as ``se_fixed_dose_*`` with ``inference_fixed_dose``
+    in numerator units.
+
+    ``hajek_one_step`` normalises the ratio by its mean: it is the weighted-intercept
+    identity-link TMLE (``estimator='hajek_weighted_intercept_identity_tmle'``).
+
+    When ``states`` (aligned with the rows) is given, both blocks also carry the state
+    ``CR1 + t`` interval of :func:`_state_cr1_block` (design-based ``df``, cluster/Conley floor).
     """
     y, mu_a, mu_d, r_a = (np.asarray(v, dtype=np.float64) for v in (y, mu_a, mu_d, r_a))
     fold_ids, counties = np.asarray(fold_ids), np.asarray(counties)
@@ -857,22 +1139,30 @@ def score_within_state_estimate(
         shift_per_row = np.where(moved, float(delta), 0.0)
         require(abs(float(shift_per_row.mean()) - delivered_shift) <= 1e-9 * max(1.0, delivered_shift),
                 'delivered shift differs from delta * mean(moved)')
+    s_bar = float(delivered_shift)
     plugin = mu_d - mu_a
     correction = (r_a - 1.0) * (y - mu_a)
     eif = plugin + correction
     psi = float(np.mean(eif))
-    inf = compute_conley_inference(eif - psi, counties, county_locs)
+    beta = psi / s_bar
+    u_ratio = (eif - psi - beta * (shift_per_row - s_bar)) / s_bar
+    inf = compute_conley_inference(u_ratio, counties, county_locs)
+    inf_fixed = compute_conley_inference(eif - psi, counties, county_locs)
     # Hajek: psi = mean(plugin) + mean(r e) / mean(r) - mean(e), e = y - mu_a. Its influence
     # function includes the delta-method term for estimating mean(r): (r / r_bar)(e - c).
     mean_r = float(np.mean(r_a))
     residual = y - mu_a
     c_hajek = float(np.mean(r_a * residual)) / mean_r
     psi_hajek = float(np.mean(plugin)) + c_hajek - float(np.mean(residual))
+    beta_hajek = psi_hajek / s_bar
     eif_hajek = plugin + (r_a / mean_r) * (residual - c_hajek) - residual
-    inf_hajek = compute_conley_inference(eif_hajek - np.mean(eif_hajek), counties, county_locs)
+    eif_hajek_c = eif_hajek - np.mean(eif_hajek)
+    u_ratio_hajek = (eif_hajek_c - beta_hajek * (shift_per_row - s_bar)) / s_bar
+    inf_hajek = compute_conley_inference(u_ratio_hajek, counties, county_locs)
+    inf_hajek_fixed = compute_conley_inference(eif_hajek_c, counties, county_locs)
     residual_sq = (y - mu_a) ** 2
     ess, ess_pct = _landing_ess(r_a)
-    per_mmhg = lambda v: v / delivered_shift  # noqa: E731
+    per_mmhg = lambda v: v / s_bar  # noqa: E731
 
     per_fold = {}
     for f in np.unique(fold_ids).tolist():
@@ -891,38 +1181,54 @@ def score_within_state_estimate(
             m = flags == flag
             if m.sum() >= MIN_STRATUM_ROWS:
                 est = float(np.mean(eif[m]))
-                inf_f = compute_conley_inference(eif[m] - est, counties[m], county_locs)
                 stratum_shift = float(shift_per_row[m].mean())
-                per_stratum = (lambda v: v / stratum_shift) if stratum_shift > 0 else (lambda v: None)
+                se_c = se_100 = per_stratum = None
+                if stratum_shift > 0:
+                    b = est / stratum_shift
+                    u_f = (eif[m] - est - b * (shift_per_row[m] - stratum_shift)) / stratum_shift
+                    inf_f = compute_conley_inference(u_f, counties[m], county_locs)
+                    se_c, se_100, per_stratum = inf_f['se_cluster'], inf_f['se_spatial_100km'], b
                 strata[f'flag_{flag}'] = dict(n=int(m.sum()), delivered_shift_mmhg=stratum_shift,
                     plugin=float(np.mean(plugin[m])), correction=float(np.mean(correction[m])), one_step=est,
-                    per_mmhg=per_stratum(est), se_cluster_per_mmhg=per_stratum(inf_f['se_cluster']),
-                    se_sp100_per_mmhg=per_stratum(inf_f['se_spatial_100km']))
+                    per_mmhg=per_stratum, se_cluster_per_mmhg=se_c, se_sp100_per_mmhg=se_100)
 
-    sp100 = inf['se_spatial_100km']
+    def ses(prefix: str, src: Mapping[str, Any], scale: Callable[[float], float]) -> dict:
+        return {f'{prefix}iid_per_mmhg': scale(src['se_iid']), f'{prefix}cluster_per_mmhg': scale(src['se_cluster']),
+                f'{prefix}sp50_per_mmhg': scale(src['se_spatial_50km']),
+                f'{prefix}sp100_per_mmhg': scale(src['se_spatial_100km']),
+                f'{prefix}sp250_per_mmhg': scale(src['se_spatial_250km'])}
+
+    ident = lambda v: v  # noqa: E731
+    sp100, sp100_h = inf['se_spatial_100km'], inf_hajek['se_spatial_100km']
     state_one_step = state_hajek = {}
     if states is not None:
         states = np.asarray(states)
         require(states.shape == (n,), 'states are misaligned')
-        state_one_step = _state_cr1_block(psi, eif - psi, states, inf['g_eff'], per_mmhg)
-        state_hajek = _state_cr1_block(psi_hajek, eif_hajek - np.mean(eif_hajek), states, inf_hajek['g_eff'],
-                                       per_mmhg)
+        state_one_step = _state_cr1_block(beta, u_ratio, states, r_a, inf, u_fixed=(eif - psi) / s_bar,
+                                          inference_fixed=_scaled_inference(inf_fixed, s_bar))
+        state_hajek = _state_cr1_block(beta_hajek, u_ratio_hajek, states, r_a, inf_hajek,
+                                       u_fixed=eif_hajek_c / s_bar,
+                                       inference_fixed=_scaled_inference(inf_hajek_fixed, s_bar))
     return dict(
-        label=label, n=n, delivered_shift_mmhg=float(delivered_shift), r2=_r2(y, mu_a),
+        label=label, n=n, delivered_shift_mmhg=s_bar, r2=_r2(y, mu_a),
         wmse=_wmse(r_a, residual_sq), mean_r_a=mean_r, p99_r_a=float(np.percentile(r_a, 99)),
         max_r_a=float(np.max(r_a)), landing_ess=ess, landing_ess_pct=ess_pct,
         plugin=float(np.mean(plugin)), correction=float(np.mean(correction)),
-        one_step=dict(psi=psi, per_mmhg=per_mmhg(psi), se_iid_per_mmhg=per_mmhg(inf['se_iid']),
-                      se_cluster_per_mmhg=per_mmhg(inf['se_cluster']),
-                      se_sp50_per_mmhg=per_mmhg(inf['se_spatial_50km']), se_sp100_per_mmhg=per_mmhg(sp100),
-                      se_sp250_per_mmhg=per_mmhg(inf['se_spatial_250km']),
-                      ci95_sp100_per_mmhg=[per_mmhg(psi - Z95 * sp100), per_mmhg(psi + Z95 * sp100)],
-                      inference=inf, **state_one_step),
-        hajek_one_step=dict(psi=psi_hajek, per_mmhg=per_mmhg(psi_hajek),
-                            se_cluster_per_mmhg=per_mmhg(inf_hajek['se_cluster']),
-                            se_sp100_per_mmhg=per_mmhg(inf_hajek['se_spatial_100km']), inference=inf_hajek,
-                            **state_hajek),
+        one_step=dict(psi=psi, per_mmhg=beta, variance='ratio_influence', **ses('se_', inf, ident),
+                      ci95_sp100_per_mmhg=[beta - Z95 * sp100, beta + Z95 * sp100], inference=inf,
+                      **ses('se_fixed_dose_', inf_fixed, per_mmhg), inference_fixed_dose=inf_fixed,
+                      **state_one_step),
+        hajek_one_step=dict(psi=psi_hajek, per_mmhg=beta_hajek, estimator='hajek_weighted_intercept_identity_tmle',
+                            variance='ratio_influence', **ses('se_', inf_hajek, ident),
+                            ci95_sp100_per_mmhg=[beta_hajek - Z95 * sp100_h, beta_hajek + Z95 * sp100_h],
+                            inference=inf_hajek, **ses('se_fixed_dose_', inf_hajek_fixed, per_mmhg),
+                            inference_fixed_dose=inf_hajek_fixed, **state_hajek),
         per_fold=per_fold, flag_stratified_descriptive=strata)
+
+
+def _scaled_inference(inf: Mapping[str, Any], s_bar: float) -> dict:
+    """The cluster and 100 km Conley SEs of a numerator inference, per delivered mmHg (fixed dose)."""
+    return dict(se_cluster=float(inf['se_cluster']) / s_bar, se_spatial_100km=float(inf['se_spatial_100km']) / s_bar)
 
 
 # ---------------------------------------------------------------------------
@@ -931,15 +1237,19 @@ def score_within_state_estimate(
 
 def _robustness_blocks(scored: Mapping[str, Any], y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray,
                        r_a: np.ndarray, r_d: np.ndarray, moved: np.ndarray, delta: float, counties: np.ndarray,
-                       states: np.ndarray) -> dict:
+                       states: np.ndarray, *, ratio_gate_passed: bool = False) -> dict:
     """Robustness diagnostics for one scored estimate (:mod:`oxyformer.explore.robustness`).
 
-    ``cv_tmle``: identity-link CV-TMLE on the same nuisances, with county-clustered and
-    state ``CR1 + t`` inference (fixed delivered shift, as the one-step SEs);
-    ``loo_state`` / ``loo_county``: exact leave-one-group-out re-estimates per delivered
-    mmHg (``None`` with fewer than two groups); ``confounding_bounds``: Cinelli-Hazlett
-    values on the state ``CR1`` SE with ``df_eff - 1``, else the Sp-100 Conley SE with
-    county ``G_eff - 1``, and an approximate E-value on the OOF residual SD.
+    ``cv_tmle``: the legacy identity-link ``r_d``-covariate CV-TMLE on the same nuisances,
+    flagged ``diagnostic_only`` (audit C3: its gap to the one-step is ``P_q(r_a e) * kappa``,
+    so it is reported beside ``kappa`` / ``uLSIF``, never as a confirmation; the
+    weighted-intercept identity TMLE is ``hajek_one_step``). Its SEs use the ratio
+    influence (``row_shifts``). ``loo_state`` / ``loo_county``: exact leave-one-group-out
+    re-estimates per delivered mmHg (``None`` with fewer than two groups).
+    ``confounding_bounds``: Chernozhukov et al. (2026) nonparametric DML/Riesz OVB bounds
+    (:func:`robustness.compute_dml_ovb_bounds`; ``None`` robustness values unless the
+    estimate's ratio gate passed), with ``rv_q1_alpha`` on the floored state ``CR1 + t``
+    interval (else the Sp-100 interval). No ``df_eff - 1`` OLS Cinelli-Hazlett value is emitted.
     """
     from oxyformer.explore import robustness    # lazy: robustness imports this module
 
@@ -950,13 +1260,13 @@ def _robustness_blocks(scored: Mapping[str, Any], y: np.ndarray, mu_a: np.ndarra
            if len(np.unique(groups)) >= 2 else None
            for key, groups in (('loo_state', states), ('loo_county', counties))}
     o = scored['one_step']
-    residual_sd = float(np.sqrt(np.mean((y - mu_a) ** 2)))
-    bounds = robustness.bounds_from_inference(
-        o['per_mmhg'], o.get('se_state_cr1_per_mmhg'), o.get('state_inference', {}).get('df_eff'),
-        o['se_sp100_per_mmhg'], o['inference']['g_eff'], primary_label='state_cr1', fallback_label='conley_sp100',
-        outcome_residual_sd=residual_sd if residual_sd > 0 else None, delivered_shift_mmhg=delivered)
+    ci = o.get('ci95_state_cr1_t_per_mmhg') or o['ci95_sp100_per_mmhg']
+    bounds = robustness.compute_dml_ovb_bounds(
+        y, mu_a, r_a, r_d, estimate_per_mmhg=o['per_mmhg'], delivered_shift=delivered, clusters=counties,
+        ratio_gate_passed=ratio_gate_passed, ci95_per_mmhg=ci,
+        ci_source='state_cr1_t' if o.get('ci95_state_cr1_t_per_mmhg') else 'conley_sp100', outcome_kind='continuous')
     return dict(cv_tmle=robustness.cv_tmle_confirmation(y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered,
-                                                        clusters=counties, states=states),
+                                                        clusters=counties, states=states, row_shifts=shifts),
                 confounding_bounds=bounds, **loo)
 
 
@@ -969,26 +1279,45 @@ DEFAULT_COMBOS = (
 )
 
 
+def _ratio_gates(fits: CrossFitResult, names: Sequence[str], a_t: np.ndarray, a_d_t: np.ndarray) -> dict[str, dict]:
+    return {name: evaluate_ratio_gate(fits.r_a[name], fits.r_d[name], a_t, a_d_t, learner=name,
+                                      platt_slopes=[p['slope'] for p in fits.platt[name]]) for name in names}
+
+
 def run_within_state(
     data: WithinStateInputs, *, delta: float, county_locs: Mapping[str, tuple[float, float]],
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     null_learners: tuple[Sequence[QLearner], Sequence[GLearner]] | None = None,
     combos: Sequence[tuple[str, str, str]] = DEFAULT_COMBOS, flags: np.ndarray | None = None,
     inference_states: np.ndarray | None = None,
-    n_splits: int = 5, null_seed: int = NULL_SEED, log: Callable[[str], None] | None = None,
+    n_splits: int = 5, null_seed: int = NULL_SEED, n_null_perms: int = 1,
+    log: Callable[[str], None] | None = None,
 ) -> dict:
     """Cross-fit every learner on shared folds, then score each (Q, g) combination and the null.
 
     ``flags`` aligns with the target rows. ``inference_states`` (default ``data.states``)
     gives the state cluster labels used for state-clustered CR1 inference, allowing no-FE
-    comparisons to keep geographic state clustering. The null permutes A within state
-    (moved fixed), reuses the outer folds and scores its first Q with its first g.
+    comparisons to keep geographic state clustering.
+
+    Ratio gate (audit C8). Before any estimate is scored, :func:`evaluate_ratio_gate`
+    checks every g learner on its cross-fitted ratios (uniform target weights); each
+    result carries its g's ``ratio_gate`` and ``inference_tier``, and the run reports
+    ``ratio_gates``, ``selected_g_learner`` and ``inference_tier``
+    (:func:`select_g_learner`; ``'descriptive_plugin_only'`` when no learner passes).
+
+    Nulls. Each of ``n_null_perms`` draws permutes A within state with seed
+    ``null_seed + k`` (moved fixed), reuses the outer folds and scores the null's first Q
+    with its first g. Draw 0 is reported in full as ``NULL_LABEL``; ``null_distribution``
+    (:func:`summarize_null_draws`) compares all draws with the primary estimate. The
+    default ``n_null_perms=1`` keeps offline tests fast; production runners pass
+    ``N_NULL_PERMS_PRODUCTION`` (20).
 
     Every scored result also carries the robustness diagnostics of
-    :func:`_robustness_blocks`: ``cv_tmle``, ``loo_state``, ``loo_county`` and
-    ``confounding_bounds``.
+    :func:`_robustness_blocks`: ``cv_tmle`` (diagnostic only), ``loo_state``, ``loo_county``
+    and ``confounding_bounds``.
     """
     require(n_splits >= 2, 'at least two outer folds required')
+    require(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
     require(len(inf_states) == len(data.a), 'inference_states is misaligned')
     splits = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
@@ -1001,6 +1330,9 @@ def run_within_state(
                                          g_learners=g_learners, all_states=all_states, log=log)
     target = np.asarray(data.target, dtype=bool)
     y_t, c_t, s_t = data.y[target], np.asarray(data.counties)[target], inf_states[target]
+    a_t = data.a[target]
+    gates = _ratio_gates(fits, [g.name for g in g_learners], a_t, data.shifted(delta)[target])
+    selection = select_g_learner(gates)
     results = {}
     for label, q, g in combos:
         require(q in fits.mu_a and g in fits.r_a, f'{label}: unknown learner {q} or {g}')
@@ -1008,27 +1340,48 @@ def run_within_state(
                                                      fits.fold_ids, c_t, county_locs, delivered, flags,
                                                      moved=data.moved[target], delta=delta, states=s_t)
         results[label].update(_robustness_blocks(results[label], y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
-                                                 fits.r_d[g], data.moved[target], delta, c_t, s_t))
-    null = None
+                                                 fits.r_d[g], data.moved[target], delta, c_t, s_t,
+                                                 ratio_gate_passed=gates[g]['passed']),
+                              g_learner=g, ratio_gate=gates[g],
+                              inference_tier=INFERENCE_TIERS[0] if gates[g]['passed'] else INFERENCE_TIERS[1])
+    null = null_distribution = null_gate = None
+    null_delivered = None
     if null_learners is not None:
         nq, ng = null_learners
         require(bool(nq) and bool(ng), 'null requires a Q and a g learner')
-        a_null, moved_null = permute_within_state(data.a, data.moved, data.states, null_seed)
-        null_delivered = float(delta * moved_null[target].mean())
-        null_data = WithinStateInputs(ids=data.ids, a=a_null, y=data.y, X=data.X, counties=data.counties,
-                                      states=data.states, target=data.target, moved=moved_null)
-        null = fit_cross_fitted_within_state(null_data, splits, delta=delta, q_learners=nq, g_learners=ng,
-                                             all_states=all_states, log=log)
-        results[NULL_LABEL] = score_within_state_estimate(
-            NULL_LABEL, y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
-            null.fold_ids, c_t, county_locs, null_delivered, flags, moved=moved_null[target], delta=delta,
-            states=s_t)
-        results[NULL_LABEL].update(_robustness_blocks(
-            results[NULL_LABEL], y_t, null.mu_a[nq[0].name], null.mu_d[nq[0].name], null.r_a[ng[0].name],
-            null.r_d[ng[0].name], moved_null[target], delta, c_t, s_t))
+        qn, gn = nq[0].name, ng[0].name
+        draws, seeds = [], []
+        for k in range(int(n_null_perms)):
+            seed_k = int(null_seed) + k
+            a_null, moved_null = permute_within_state(data.a, data.moved, data.states, seed_k)
+            null_data = WithinStateInputs(ids=data.ids, a=a_null, y=data.y, X=data.X, counties=data.counties,
+                                          states=data.states, target=data.target, moved=moved_null)
+            fit_k = fit_cross_fitted_within_state(null_data, splits, delta=delta,
+                                                  q_learners=nq if k == 0 else nq[:1],
+                                                  g_learners=ng if k == 0 else ng[:1], all_states=all_states, log=log)
+            d_k = float(delta * moved_null[target].mean())
+            score_k = score_within_state_estimate(
+                NULL_LABEL, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], fit_k.r_a[gn], fit_k.fold_ids, c_t, county_locs,
+                d_k, flags, moved=moved_null[target], delta=delta, states=s_t)
+            draws.append(score_k['one_step']['per_mmhg'])
+            seeds.append(seed_k)
+            if k == 0:
+                null, null_delivered = fit_k, d_k
+                null_gate = _ratio_gates(fit_k, [gn], a_null[target], null_data.shifted(delta)[target])[gn]
+                score_k.update(_robustness_blocks(
+                    score_k, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], fit_k.r_a[gn], fit_k.r_d[gn], moved_null[target],
+                    delta, c_t, s_t, ratio_gate_passed=null_gate['passed']), g_learner=gn, ratio_gate=null_gate,
+                    inference_tier=INFERENCE_TIERS[0] if null_gate['passed'] else INFERENCE_TIERS[1])
+                results[NULL_LABEL] = score_k
+        reference = PRIMARY_LABEL if PRIMARY_LABEL in results else (combos[0][0] if combos else None)
+        observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
+        null_distribution = summarize_null_draws(draws, seeds, observed, reference)
+        results[NULL_LABEL]['null_distribution'] = null_distribution
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
-                null_delivered_shift=null_delivered if null is not None else None,
-                folds=fits.folds, platt=fits.platt)
+                null_delivered_shift=null_delivered, folds=fits.folds, platt=fits.platt, ratio_gates=gates,
+                null_ratio_gate=null_gate, selected_g_learner=selection['selected_g_learner'],
+                inference_tier=selection['inference_tier'], g_selection=selection,
+                null_distribution=null_distribution)
 
 
 # ---------------------------------------------------------------------------
@@ -1154,11 +1507,36 @@ def _readout(payload: dict, wall_seconds: float) -> str:
                              f'plug-in {v["plugin"]:+.4f}, correction {v["correction"]:+.4f}, one-step '
                              f'{_fmt(v["per_mmhg"], "+.4f")} y/mmHg (cluster SE {_fmt(v["se_cluster_per_mmhg"])}, '
                              f'Sp-100 SE {_fmt(v["se_sp100_per_mmhg"])})')
-    lines += ['', '## Hajek-normalised ratio sensitivity (`r_a / mean(r_a)`)', '']
+    lines += ['', '## Hajek-normalised ratio sensitivity (`r_a / mean(r_a)`; weighted-intercept identity TMLE)', '']
     for label, res in payload['results'].items():
         h = res['hajek_one_step']
         lines.append(f'- `{label}`: {h["per_mmhg"]:+.4f} ± {h["se_sp100_per_mmhg"]:.4f} y/mmHg (Sp-100; cluster '
                      f'{h["se_cluster_per_mmhg"]:.4f}; raw mean r_a {res["mean_r_a"]:.4f})')
+    lines += ['', '## State CR1 + t (design-based df, floored at max(cluster, Sp-100) SE; ratio influence)', '',
+              '| Model | SE state CR1 (unfloored) | Floor | df | t_crit | 95% CI |', '|---|---:|---:|---:|---:|---|']
+    for label, res in payload['results'].items():
+        o = res['one_step']
+        ci = o.get('ci95_state_cr1_t_per_mmhg')
+        ci_text = 'n/a' if ci is None else f'[{ci[0]:+.4f}, {ci[1]:+.4f}]'
+        lines.append(f'| `{label}` | {_fmt(o.get("se_state_cr1_per_mmhg"))} '
+                     f'({_fmt(o.get("se_state_cr1_unfloored_per_mmhg"))}) | {_fmt(o.get("se_cluster_floor_per_mmhg"))} '
+                     f'| {_fmt(o.get("df_state_cr1"), ".2f")} | {_fmt(o.get("t_crit_state_cr1"), ".3f")} | {ci_text} |')
+    gates = payload.get('ratio_gates') or {}
+    if gates:
+        lines += ['', f'## Outcome-blind ratio gate: inference tier `{payload.get("inference_tier")}`, selected g '
+                      f'`{payload.get("selected_g_learner")}`', '',
+                  '| g | Pass | min Platt slope | E_q[r_a] | shift balance error | nu2_orth | uLSIF | kappa |',
+                  '|---|---|---:|---:|---:|---:|---:|---:|']
+        for name, gate in gates.items():
+            lines.append(f'| `{name}` | {gate["passed"]} | {_fmt(gate["min_platt_slope"], ".3f")} | '
+                         f'{gate["weighted_mean_r_a"]:.4f} | {_fmt(gate["shift_balance_error"], ".3f")} | '
+                         f'{gate["nu2_orth"]:+.4f} | {gate["ulsif"]:+.4f} | {_fmt(gate["kappa"], "+.3f")} |')
+    nd = payload.get('null_distribution')
+    if nd:
+        lines += ['', f'Permutation null: {nd["n_perms"]} draw(s), mean {nd["mean_per_mmhg"]:+.4f}, SD '
+                      f'{_fmt(nd["sd_per_mmhg"])} y/mmHg, two-sided p {_fmt(nd["p_two_sided"], ".3f")} for '
+                      f'`{nd["observed_label"]}`' + (' (a single draw is a falsification check, not a reference '
+                                                     'distribution).' if nd['n_perms'] < 2 else '.')]
     return '\n'.join(lines) + '\n'
 
 
@@ -1177,6 +1555,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--classifier-checkpoint', type=Path, default=default_checkpoint(TABICL_CLASSIFIER_FILE))
     parser.add_argument('--n-splits', type=int, default=5)
     parser.add_argument('--skip-null', action='store_true', help='skip the permuted-A falsification null')
+    parser.add_argument('--n-null-perms', type=int, default=N_NULL_PERMS_PRODUCTION,
+                        help='within-state permutation null draws (seeds null_seed + k)')
+    parser.add_argument('--no-align-destination', action='store_true',
+                        help='legacy pool-occupancy mover rule (default: destination bins need target comparators)')
     parser.add_argument('--allow-census-drift', action='store_true',
                         help='run although the support census differs from the approved outcome-blind census')
     return parser.parse_args(argv)
@@ -1203,10 +1585,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     support = compute_within_state_support(frame.a, frame.X, frame.states, frame.eligible, delta=args.delta,
                                            caliper=args.caliper, bin_width=float(recipe['bin_width_mmhg']),
                                            min_bin_tracts=int(recipe['min_bin_tracts']),
-                                           zero_iqr_mode=args.zero_iqr_mode)
+                                           zero_iqr_mode=args.zero_iqr_mode,
+                                           align_destination_to_target=not args.no_align_destination)
     target = support.supported & frame.eligible
     approved = amendment['outcome_blind_census']
     census = dict(targets=support.n_targets, movers=support.n_movers, delivered_shift_mmhg=support.delivered_shift,
+                  movers_unaligned=support.n_movers_unaligned,
+                  align_destination_to_target=support.align_destination_to_target,
                   approved_targets=approved['target_tracts'], approved_movers=approved['mover_tracts'],
                   zero_iqr_mode=args.zero_iqr_mode,
                   zero_iqr_columns=[n for n, z in zip(frame.feature_names, support.zero_iqr_columns) if z],
@@ -1214,6 +1599,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                                  float(recipe['raw_x_radius_iqr'])))
     census['matches_approval'] = census['approved_recipe'] and (support.n_targets, support.n_movers) == (
         approved['target_tracts'], approved['mover_tracts'])
+    # The approved census predates the C7 target-aligned mover rule; this records whether the drift is that rule only.
+    census['unaligned_matches_approval'] = census['approved_recipe'] and (
+        support.n_targets, support.n_movers_unaligned) == (approved['target_tracts'], approved['mover_tracts'])
     require(census['matches_approval'] or not census['approved_recipe'] or args.allow_census_drift,
             f'support census {support.n_targets}/{support.n_movers} differs from the approved '
             f'{approved["target_tracts"]}/{approved["mover_tracts"]}; pass --allow-census-drift to run and record it')
@@ -1230,7 +1618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     reg = verify_checkpoint(args.regressor_checkpoint, TABICL_REGRESSOR_FILE)
     cls = verify_checkpoint(args.classifier_checkpoint, TABICL_CLASSIFIER_FILE)
     config = dict(LABELS, delta=args.delta, caliper=args.caliper, zero_iqr_mode=args.zero_iqr_mode,
-                  n_splits=args.n_splits, census=census,
+                  n_splits=args.n_splits, census=census, n_null_perms=args.n_null_perms,
+                  align_destination_to_target=not args.no_align_destination,
                   n_targets=support.n_targets, n_movers=support.n_movers, delivered_shift_mmhg=support.delivered_shift,
                   prepared_hash=audit['prepared_hash'], checkout=real_fit.checkout_identity(), device=device,
                   regressor=TABICL_REGRESSOR_FILE, classifier=TABICL_CLASSIFIER_FILE, revision=TABICL_REVISION)
@@ -1245,7 +1634,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         data, delta=args.delta, county_locs=county_locs, q_learners=default_q_learners(reg, device),
         g_learners=default_g_learners(cls, device),
         null_learners=None if args.skip_null else default_null_learners(reg, cls, device),
-        flags=flags, n_splits=args.n_splits, log=lambda line: print(line, flush=True))
+        flags=flags, n_splits=args.n_splits, n_null_perms=args.n_null_perms,
+        log=lambda line: print(line, flush=True))
 
     fits, null = outcome['fits'], outcome['null']
     arrays = dict(target_ids=t_ids.astype(str), counties=data.counties[data.target], flags=flags,
@@ -1260,7 +1650,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                    n_movers=outcome['n_movers'], delivered_shift_mmhg=outcome['delivered_shift'],
                    identification_disclosure=amendment['identification_disclosure'], results=outcome['results'],
                    folds=outcome['folds'], platt=outcome['platt'],
-                   null_platt=null.platt if null is not None else None)
+                   null_platt=null.platt if null is not None else None, ratio_gates=outcome['ratio_gates'],
+                   null_ratio_gate=outcome['null_ratio_gate'], selected_g_learner=outcome['selected_g_learner'],
+                   inference_tier=outcome['inference_tier'], g_selection=outcome['g_selection'],
+                   null_distribution=outcome['null_distribution'])
     (out / f'{ESTIMAND_ID}.json').write_text(json.dumps(payload, indent=2) + '\n')
     readout = _readout(payload, time.monotonic() - started)
     (out / f'{ESTIMAND_ID}.md').write_text(readout)

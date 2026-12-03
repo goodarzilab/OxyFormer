@@ -115,8 +115,11 @@ def test_run_us_lung_spec_end_to_end_with_sklearn_learners():
     assert run['note'] == ul.EXPLORATORY_NOTE and run['certifies_release_criteria'] is False
     assert run['n_matched'] == 120 and 0 < run['n_movers'] <= run['n_targets'] and run['n_states'] == 4
     assert set(run['results']) == {ws.PRIMARY_LABEL, ws.NULL_LABEL}
+    assert run['n_movers_unaligned'] >= run['n_movers'] and run['inference_tier'] in ws.INFERENCE_TIERS
+    assert set(run['ratio_gates']) == {'A7-g'} and run['null_distribution']['n_perms'] == 1
     primary = run['results'][ws.PRIMARY_LABEL]['one_step']
     assert primary['state_inference']['n_states'] == 4 and primary['se_state_cr1_per_mmhg'] > 0
+    assert primary['se_state_cr1_per_mmhg'] >= max(primary['se_cluster_per_mmhg'], primary['se_sp100_per_mmhg'])
     assert json.loads(json.dumps(run))['spec']['covariates'] == ['smoking', 'radon']
     md = ul.format_us_lung_markdown([run])
     assert ul.EXPLORATORY_NOTE in md and '`lung_synthetic`' in md
@@ -197,3 +200,7 @@ def test_aggregate_atlas_catches_duplicate_tract_with_different_zero_padding():
     ])
     with pytest.raises(ValueError, match='disagrees with its county_id'):
         ul.aggregate_atlas_county_exposure(bad_prefix)
+
+
+def test_elevcan_citation_is_peerj_3_e705():
+    assert 'PeerJ 3:e705' in ul.__doc__ and '2:e705' not in ul.__doc__

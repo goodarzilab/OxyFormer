@@ -101,7 +101,8 @@ def test_default_learners_build_without_importing_tabicl():
     assert [x.name for x in q] == ['A6-Q', 'B0_hist_gbm'] and all(x.factory.outcome_kind == 'binary' for x in q)
     q = an.default_anchor_q_learners('continuous', 'r.ckpt', 'c.ckpt', 'cpu')
     assert all(getattr(x.factory, 'outcome_kind', 'continuous') == 'continuous' for x in q)
-    assert [g.name for g in an.default_anchor_g_learners('c.ckpt', 'cpu')] == ['A7-g', 'B0_gbm_origin']
+    assert [g.name for g in an.default_anchor_g_learners('c.ckpt', 'cpu')] == ['A7-g', 'B0_gbm_origin',
+                                                                               'B0_logit_origin']
     nq, ng = an.default_anchor_null_learners('binary', 'r.ckpt', 'c.ckpt', 'cpu')
     assert nq[0].name == 'A6-Q' and nq[0].factory.outcome_kind == 'binary' and ng[0].name == 'A7-g'
     assert an.resolve_device('cpu') == 'cpu'
@@ -280,7 +281,9 @@ def test_peru_loader_reads_raw_hc53_only_and_ignores_adjusted_columns():
     np.testing.assert_allclose(frame.y, [11.0, 12.5, 14.0, 11.8])
     np.testing.assert_allclose(frame.a, an.elevation_m_to_pio2_deficit_mmhg([100, 100, 2500, 3800]))
     np.testing.assert_allclose(frame.survey_weights, [1.0, 2.0, 1.5, 0.5])
-    assert list(frame.clusters) == ['2023:10', '2023:10', '2023:20', '2023:30']
+    assert list(frame.clusters) == ['01:10', '01:10', '02:20', '02:30']          # persistent PSU, no year prefix
+    assert list(frame.exposure_units) == ['2023:01:10', '2023:01:10', '2023:02:20', '2023:02:30']
+    assert frame.audit['panel_key'] == 'HV024+HV001'                             # this RECH0 has no UBIGEO
     assert list(frame.strata) == ['01', '01', '02', '02']
     assert frame.outcome == 'hb_g_dl' and frame.outcome_kind == 'continuous'
     assert not set(frame.feature_names) & an.PERU_FORBIDDEN_FIELDS
@@ -294,7 +297,11 @@ def test_peru_loader_reads_raw_hc53_only_and_ignores_adjusted_columns():
 def test_peru_loader_pools_years_with_distinct_panel_clusters_and_rejects_bad_recipes():
     frame = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024)})
     assert len(frame.ids) == 8 and len(set(frame.ids)) == 8
-    assert {'2023:10', '2024:10'} <= set(frame.clusters.tolist())
+    # Audit C2: HV001 10 in 2023 and 2024 is one physical PSU; each year keeps its own exposure cell.
+    assert set(frame.clusters.tolist()) == {'01:10', '02:20', '02:30'}
+    assert {'2023:01:10', '2024:01:10'} <= set(frame.exposure_units.tolist())
+    assert frame.audit['n_clusters'] == 3 and frame.audit['n_exposure_units'] == 6
+    assert frame.audit['n_cross_year_psus'] == 3 and frame.audit['n_cross_year_psus_exposure_changed'] == 0
     with pytest.raises(ValueError, match='forbidden'):
         an.load_peru_endes_frame({2023: peru_modules()}, spec={'outcome_field': 'HC57'})
     with pytest.raises(ValueError, match='exposure varies within a cluster'):
@@ -774,7 +781,7 @@ def test_end_to_end_continuous_anchor_with_payload_and_markdown(tmp_path):
     data, support = anchor_inputs(d, y, 'continuous')
     assert 0 < support.n_movers < support.n_targets < len(y)
     q = [linear_q('A6-Q'), ws.QLearner('B0_hist_gbm', ws.gbm_regressor_factory, seed=1103)]
-    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301)]
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
     run = an.run_anchor(data, delta=2.0, q_learners=q, g_learners=g,
                         null_learners=([linear_q('A6-Q', 4409)], [logistic_g('A7-g', 5501)]))
     labels = [c[0] for c in an.ANCHOR_COMBOS] + [an.ANCHOR_NULL_LABEL]
@@ -806,7 +813,7 @@ def test_end_to_end_binary_anchor_uses_classifiers_and_survey_weights():
     y = binary_outcome(d, slope=0.5)
     data, support = anchor_inputs(d, y, 'binary')
     q = [logistic_q('A6-Q'), ws.QLearner('B0_hist_gbm', an.binary_q_factory(ws.gbm_classifier_factory), seed=1103)]
-    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301)]
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
     c_t = d['clusters'][support.supported]
     survey = np.random.default_rng(0).uniform(0.5, 2.0, int(support.supported.sum()))
     schemes = dict(equal_cluster=an.anchor_weights('equal_cluster', c_t),
@@ -1103,7 +1110,7 @@ def test_peru_two_spellings_of_one_household_keep_both_children():
     r6.loc[1, ['HHID', 'HC1']] = ['0001', '20']                  # second child of household 1, now eligible
     frame = an.load_peru_endes_frame({2023: modules})
     assert list(frame.ids) == ['2023:1:1', '2023:1:2', '2023:2:1', '2023:3:1', '2023:5:2']
-    assert list(frame.clusters[:2]) == ['2023:10', '2023:10']
+    assert list(frame.clusters[:2]) == ['01:10', '01:10']
     np.testing.assert_allclose(frame.y[:2], [11.0, 12.0])
     np.testing.assert_allclose(frame.survey_weights[:2], [1.0, 1.0])
 
@@ -1770,3 +1777,209 @@ def test_horvitz_thompson_sampled_counts_denominator_when_target_varies_within_c
     assert float(w_surv[target_clusters == 'B'].sum()) == pytest.approx(100.0)
     with pytest.raises(ValueError, match='below its sampled target count'):
         an.anchor_weights('equal_unit', target_clusters, population_counts=pop, sampled_counts={'A': 10, 'B': 5})
+
+
+# ---------------------------------------------------------------------------
+# Milestone D audit remediation: C2 persistent Peru PSUs, C8 ratio gate and PPS cap
+# ---------------------------------------------------------------------------
+
+def peru_panel_modules(year, n_psu=36, seed=0):
+    """Rotating panel: the same HV001 numbers (and UBIGEO) recur in 2023 and 2024; a few sites change altitude."""
+    rng = np.random.default_rng(seed)
+    r0, r23, r6 = [], [], []
+    for p in range(n_psu):
+        dept = 1 + p % 2
+        altitude = 1000 + 40 * (p // 2) + (35 if (year == 2024 and p % 7 == 0) else 0)   # ~0.66 mmHg apart
+        for h in range(3):
+            hhid = f'{p:03d}{h:02d}'
+            r0.append(dict(HHID=hhid, HV001=str(100 + p), HV005=str(int(rng.integers(500_000, 2_000_000))),
+                           HV024=str(dept), HV040=str(altitude), UBIGEO=f'{dept:02d}{p % 5 + 1:02d}{p % 3 + 1:02d}',
+                           HV009=str(int(rng.integers(2, 8))), HV014='1', HV025=str(1 + p % 2)))
+            r23.append(dict(HHID=hhid, HV270=str(int(rng.integers(1, 6))), HV271=str(int(rng.integers(-200, 300)))))
+            for line in (1, 2):
+                r6.append(dict(HHID=hhid, HC0=str(line), HC1=str(int(rng.integers(6, 59))),
+                               HC53=str(int(rng.integers(95, 140))), HC55='0', HC56='999', HC57='1', HC27=str(line),
+                               HC61='3', HC62='', HC64='1'))
+    return {'RECH0': pd.DataFrame(r0), 'RECH23': pd.DataFrame(r23), 'RECH6': pd.DataFrame(r6)}
+
+
+def test_peru_repeated_cross_year_hv001_never_splits_a_physical_psu_across_folds():
+    frame = an.load_peru_endes_frame({2023: peru_panel_modules(2023), 2024: peru_panel_modules(2024, seed=1)})
+    assert frame.audit['panel_key'] == 'HV024+UBIGEO+HV001'
+    assert frame.audit['n_clusters'] == 36 and frame.audit['n_exposure_units'] == 72
+    assert frame.audit['n_cross_year_psus'] == 36 and frame.audit['n_cross_year_psus_exposure_changed'] == 6
+    assert not any(str(c).startswith(('2023:', '2024:')) for c in frame.clusters)
+    years = np.asarray([i.split(':')[0] for i in frame.ids])
+    for psu in np.unique(frame.clusters):                  # both years of every site share the persistent key
+        assert set(years[frame.clusters == psu]) == {'2023', '2024'}
+    # Outer folds on the persistent key: zero physical PSUs are split across folds.
+    folds = ws.balanced_county_fold_ids(frame.clusters, frame.strata, frame.a, 5)
+    split = [p for p in np.unique(frame.clusters) if len(set(folds[frame.clusters == p])) > 1]
+    assert split == []
+    # The old year-prefixed key dealt the two years of a site to different folds.
+    legacy_folds = ws.balanced_county_fold_ids(frame.exposure_units, frame.strata, frame.a, 5)
+    leaked = [p for p in np.unique(frame.clusters) if len(set(legacy_folds[frame.clusters == p])) > 1]
+    assert len(leaked) > 0
+    # Support classifies year cells but counts distinct physical PSUs; the site's other year is no comparator.
+    support = an.compute_cluster_support(frame.a, frame.strata, frame.clusters, exposure_units=frame.exposure_units,
+                                         delta=2.0, bin_width=2.0)
+    assert support.cluster_support.n_targets > 0
+    via_frame = an.compute_frame_support(frame, delta=2.0, bin_width=2.0)
+    np.testing.assert_array_equal(via_frame.supported, support.supported)
+    np.testing.assert_array_equal(via_frame.moved, support.moved)
+    with pytest.raises(ValueError, match='exposure varies within a cluster'):   # PSU-level exposure is not constant
+        an.compute_cluster_support(frame.a, frame.strata, frame.clusters, delta=2.0, bin_width=2.0)
+    data = an.anchor_inputs_from_frame(frame, support)
+    np.testing.assert_array_equal(data.exposure_units, frame.exposure_units)
+    ws_data = data.to_within_state()
+    np.testing.assert_array_equal(ws_data.counties, frame.clusters)     # folds, inner calibration and SEs use PSUs
+
+
+def test_cluster_support_counts_each_physical_psu_once():
+    # Stratum S: bin 2 is occupied only by PSU P2's two survey years; one site must not replicate a bin.
+    a = np.asarray([1.0, 2.5, 2.6, 2.7, 4.2, 4.4, 7.0])
+    units = np.asarray(['23:P0', '23:P1', '23:P5', '23:P6', '23:P2', '24:P2', '23:P4'])
+    psus = np.asarray(['P0', 'P1', 'P5', 'P6', 'P2', 'P2', 'P4'])
+    strata = np.full(7, 'S')
+    by_unit = an.compute_cluster_support(a, strata, units, delta=2.0, bin_width=2.0, align_destination_to_target=False)
+    by_psu = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0,
+                                        align_destination_to_target=False)
+    p1 = 1                                                    # a = 2.5 (bin 1) shifts into bin 2
+    assert by_unit.supported[p1] and by_psu.supported[p1]     # bin 1 holds P5 and P6
+    assert by_unit.moved[p1] and not by_psu.moved[p1]         # bin 2: two cells, one other physical PSU
+    aligned = an.compute_cluster_support(a, strata, units, delta=2.0, bin_width=2.0)
+    assert not aligned.moved[p1] and aligned.moved_unaligned[p1] and aligned.n_movers_unaligned == by_unit.n_movers
+    with pytest.raises(ValueError, match='more than one physical PSU'):
+        an.cluster_table(np.zeros(7), np.asarray(['u'] * 7), strata, psus=psus)
+
+
+def test_psu_permutation_moves_both_years_of_a_site_together():
+    units = np.asarray([f'{y}:S{s}P{p}' for s in range(2) for p in range(6) for y in (2023, 2024)])
+    psus = np.asarray([u.split(':')[1] for u in units])
+    strata = np.asarray([p[:2] for p in psus])
+    a = np.asarray([10.0 * int(p[1]) + int(p[3]) + (0.5 if u.startswith('2024') else 0.0)
+                    for u, p in zip(units, psus)])
+    a_null, moved = an.permute_cluster_within_stratum(a, np.zeros(len(a), bool), psus, strata, seed=3,
+                                                      exposure_units=units)
+    assert not moved.any()
+    for s in ('S0', 'S1'):
+        m = strata == s
+        assert sorted(a_null[m]) == sorted(a[m])                         # each stratum keeps its cell multiset
+    for p in np.unique(psus):                                            # one donor site per recipient site
+        donor_base = {int(np.floor(v)) for v in a_null[psus == p]}
+        assert len(donor_base) == 1
+        early, late = a_null[(psus == p) & np.char.startswith(units, '2023')], a_null[
+            (psus == p) & np.char.startswith(units, '2024')]
+        assert late[0] - early[0] == pytest.approx(0.5)                  # slot-aligned: the donor's 2024 cell
+    again, _ = an.permute_cluster_within_stratum(a, np.zeros(len(a), bool), psus, strata, seed=3,
+                                                 exposure_units=units)
+    np.testing.assert_array_equal(a_null, again)
+
+
+def test_weighted_pps_cap_draws_the_target_law_deterministically():
+    ids = np.asarray([f'id{i:04d}' for i in range(1000)])
+    w = np.where(np.arange(1000) < 500, 1.0, 9.0)
+    keep, pi = an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='s')
+    assert len(keep) == 100 and np.allclose(pi.sum(), 100.0)
+    np.testing.assert_allclose(pi[:500], 100 * 1.0 / 5000) and np.testing.assert_allclose(pi[500:], 100 * 9.0 / 5000)
+    assert 80 <= int((keep >= 500).sum()) <= 100                        # E = 90: 90% of the target mass is heavy
+    np.testing.assert_array_equal(keep, an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='s')[0])
+    assert set(keep) != set(an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='t')[0])
+    uniform_hash = ws.deterministic_subsample_idx(ids, 100, 's')
+    assert abs(int((uniform_hash >= 500).sum()) - 50) <= 15              # the old cap ignored the target law
+    big = np.where(np.arange(1000) == 7, 1e6, 1.0)                      # a saturated weight is always kept
+    keep_big, pi_big = an.weighted_deterministic_subsample_idx(ids, big, cap=50, salt='s')
+    assert 7 in keep_big and pi_big[7] == 1.0 and len(keep_big) == 50 and np.allclose(pi_big.sum(), 50.0)
+    # In the weighted origin fit the capped originals are a draw from P_w, then fitted with equal weight.
+    rng = np.random.default_rng(0)
+    F0 = rng.normal(size=(1000, 2))
+    clusters = np.repeat(np.arange(50), 20)
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.4, F0[:10], clusters, w,
+                                                          lambda s: LogisticRegression(), seed=1, ids=ids, cap=100)
+    assert diag['cap_sampling'] == 'weighted_pps_systematic' and diag['weighting'] == 'weighted_pps_cap_uniform'
+    assert diag['n_originals'] == 100 and diag['n_candidates'] == 1000 and np.isfinite(ratio).all()
+
+
+def test_run_anchor_reports_ratio_gates_selection_and_null_distribution_per_scheme(monkeypatch):
+    d = cluster_design(seed=11)
+    y = continuous_outcome(d, effect=0.5)
+    data, _ = anchor_inputs(d, y, 'continuous')
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
+    seen = []
+    original = an.fit_weighted_platt_calibrated_origin
+
+    def spy(F0, F1, F_eval, clusters, *args, **kwargs):
+        seen.append(set(np.asarray(clusters).tolist()))
+        return original(F0, F1, F_eval, clusters, *args, **kwargs)
+    monkeypatch.setattr(an, 'fit_weighted_platt_calibrated_origin', spy)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=g,
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g'), ('logit', 'A6-Q', 'B0_logit_origin')],
+                        null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]), n_null_perms=2)
+    assert seen and all(s <= set(d['clusters'].tolist()) for s in seen)  # inner calibration groups are clusters
+    for scheme in ('equal_cluster', 'equal_unit'):
+        gates = run['ratio_gates'][scheme]
+        assert set(gates) == {'A7-g', 'B0_gbm_origin', 'B0_logit_origin'}
+        assert run['selected_g_learner'][scheme] == ws.select_g_learner(gates)['selected_g_learner']
+        assert run['inference_tier'][scheme] in ws.INFERENCE_TIERS
+        w = run['results'][scheme][an.ANCHOR_PRIMARY_LABEL]
+        assert w['ratio_gate'] == gates['A7-g'] and w['g_learner'] == 'A7-g'
+        assert w['inference_tier'] == ('doubly_robust' if gates['A7-g']['passed'] else 'descriptive_plugin_only')
+        assert run['results'][scheme]['logit']['ratio_gate']['learner'] == 'B0_logit_origin'
+        assert gates['A7-g']['platt_slopes'] == [p['slope'] for p in run['platt'][scheme]['A7-g']]
+        o = w['one_step']
+        assert o['se_stratum_cr1_per_mmhg'] >= o['se_cluster_per_mmhg'] and o['df_stratum_cr1'] >= 1.0
+        nd = run['null_distribution'][scheme]
+        assert nd['n_perms'] == 2 and nd['seeds'] == [an.NULL_SEED, an.NULL_SEED + 1]
+        assert nd['draws'][0] == run['results'][scheme][an.ANCHOR_NULL_LABEL]['one_step']['per_mmhg']
+    # Equal-cluster and equal-unit gates use different target laws, so their weighted means differ.
+    assert run['ratio_gates']['equal_cluster']['A7-g']['weighted_mean_r_a'] != pytest.approx(
+        run['ratio_gates']['equal_unit']['A7-g']['weighted_mean_r_a'], rel=1e-9)
+    payload = an.anchor_payload('synthetic', 'y', 'u', run)
+    assert payload['n_null_perms'] == 2 and set(payload['ratio_gates']) == {'equal_cluster', 'equal_unit'}
+    json.dumps(payload, allow_nan=False)
+    md = an.render_anchor_markdown(payload)
+    assert 'Outcome-blind ratio gate' in md and 'inference tier' in md
+
+
+def test_run_anchor_with_panel_exposure_units_folds_and_permutes_physical_psus(monkeypatch):
+    rng = np.random.default_rng(5)
+    ids, units, psus, strata, a = [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            for year in (2023, 2024):
+                cell = base + (0.6 if (year == 2024 and p % 5 == 0) else 0.0)
+                for r in range(4):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(cell)
+    a, units, psus, strata = (np.asarray(v) for v in (a, units, psus, strata))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    data = an.AnchorInputs(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                           target=support.supported, moved=support.moved, exposure_units=units)
+    with pytest.raises(ValueError, match='exposure varies within a cluster'):
+        an.AnchorInputs(ids=data.ids, a=a, y=y, X=X, clusters=psus, strata=strata, target=support.supported,
+                        moved=support.moved)                              # PSU-level constancy is not required
+    calls = []
+    original = an.permute_cluster_within_stratum
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get('exposure_units') is not None)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(an, 'permute_cluster_within_stratum', spy)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')],
+                        null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    assert calls == [True]
+    assert run['n_clusters'] == len(np.unique(psus[data.target])) < run['n_exposure_units']
+    fold_of = dict(zip(run['fits'].target_ids.tolist(), run['fits'].fold_ids.tolist()))
+    target_psus = psus[data.target]
+    target_ids = np.asarray(ids, dtype=object)[data.target]
+    for p in np.unique(target_psus):
+        assert len({fold_of[i] for i in target_ids[target_psus == p]}) == 1
+    res = run['results']['equal_cluster'][an.ANCHOR_PRIMARY_LABEL]
+    assert res['n_clusters'] == run['n_clusters']                         # cluster SEs aggregate physical PSUs

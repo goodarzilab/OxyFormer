@@ -8,7 +8,7 @@ from scipy.stats import t as student_t
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LinearRegression, LogisticRegression
 
-from oxyformer.estimation.targeting import fit_fluctuation
+from oxyformer.estimation.targeting import fit_fluctuation, fit_weighted_intercept
 from oxyformer.explore import anchors as an
 from oxyformer.explore import robustness as rb
 from oxyformer.explore import within_state as ws
@@ -62,11 +62,16 @@ def test_cv_tmle_is_fit_fluctuation_with_exact_cluster_and_state_inference(binar
         conley['s_max'])
     assert res['diff_over_se_cluster'] == pytest.approx(
         (res['cv_tmle_per_mmhg'] - res['one_step_per_mmhg']) / res['se_cluster_per_mmhg'])
-    state = ws.compute_state_cluster_inference(n * u, v['states'], g_eff_df=conley['g_eff'])
+    state = ws.compute_state_cluster_inference(n * u, v['states'], r_a=v['r_a'], se_floor=res['se_cluster_per_mmhg'])
     block = res['state_cr1']
     assert block['se_state_cr1_per_mmhg'] == pytest.approx(state['se_state_cr1'], rel=1e-10)
+    assert block['se_state_cr1_per_mmhg'] >= res['se_cluster_per_mmhg']          # cluster floor
     assert block['t_crit_state_cr1'] == pytest.approx(state['t_crit'], rel=1e-10)
-    assert block['g_eff_state'] == pytest.approx(state['g_eff_state'], rel=1e-10)
+    assert block['g_star_design'] == pytest.approx(state['g_star_design'], rel=1e-10) and block['df_state'] >= 1
+    assert block['g_eff_state_realized'] == pytest.approx(state['g_eff_state_realized'], rel=1e-10)
+    assert res['diagnostic_only'] is True and res['estimator'] == 'r_d_clever_covariate_cv_tmle'
+    riesz = ws.riesz_diagnostics(v['r_a'], v['r_d'])
+    assert res['kappa'] == pytest.approx(riesz['kappa']) and res['ulsif'] == pytest.approx(riesz['ulsif'])
     b, se, t = res['cv_tmle_per_mmhg'], block['se_state_cr1_per_mmhg'], block['t_crit_state_cr1']
     assert block['ci95_state_cr1_t_per_mmhg'] == pytest.approx([b - t * se, b + t * se])
     assert json.loads(json.dumps(res, allow_nan=False))['likelihood'] == lik
@@ -86,8 +91,11 @@ def test_cv_tmle_weights_scale_free_and_equal_to_row_replication():
     replicated = call_cv(rep, delivered_shift=2.0, clusters=rep['clusters'], states=rep['states'])
     for key in ('cv_tmle_per_mmhg', 'one_step_per_mmhg', 'epsilon', 'se_cluster_per_mmhg', 'g_eff_cluster'):
         assert weighted[key] == pytest.approx(replicated[key], rel=1e-10)
-    assert weighted['state_cr1']['se_state_cr1_per_mmhg'] == pytest.approx(
-        replicated['state_cr1']['se_state_cr1_per_mmhg'], rel=1e-10)
+    # The unscaled state SE is replication-invariant; the design df is not (weights enter as q^2, copies as q).
+    assert weighted['state_cr1']['se_state_cr1_unfloored_per_mmhg'] / np.sqrt(
+        weighted['state_cr1']['df_eff_state'] / weighted['state_cr1']['df_state']) == pytest.approx(
+        replicated['state_cr1']['se_state_cr1_unfloored_per_mmhg'] / np.sqrt(
+            replicated['state_cr1']['df_eff_state'] / replicated['state_cr1']['df_state']), rel=1e-10)
     with pytest.raises(ContractError, match='nonnegative with a positive sum'):
         call_cv(v, delivered_shift=2.0, weights=np.zeros(120))
 
@@ -394,12 +402,105 @@ def test_standardised_effect_has_no_intermediate_overflow():
         rb.unmeasured_confounding_bounds(1e300, 1, df=10, outcome_residual_sd=1e-10, delivered_shift_mmhg=1e10)
 
 
-def test_bounds_from_inference_prefers_cr1_then_falls_back():
-    primary = rb.bounds_from_inference(0.2, 0.05, 12.0, 0.04, 30.0, primary_label='p', fallback_label='f')
-    assert primary['se_source'] == 'p' and primary['df'] == 11.0 and primary['se_per_mmhg'] == 0.05
-    fallback = rb.bounds_from_inference(0.2, None, None, 0.04, 30.0, primary_label='p', fallback_label='f')
-    assert fallback['se_source'] == 'f' and fallback['df'] == 29.0
-    assert rb.bounds_from_inference(0.2, 0.05, 1.5, 0.04, 1.8, primary_label='p', fallback_label='f') is None
+def test_dml_ovb_bounds_are_the_exact_riesz_formulas_and_withheld_without_the_gate():
+    rng = np.random.default_rng(14)
+    n = 600
+    clusters = np.repeat([f'k{i:02d}' for i in range(60)], 10)
+    place = np.repeat(rng.normal(0.0, 0.7, 60), 10)
+    mu_a = rng.normal(0.0, 1.0, n)
+    y = mu_a + place + rng.normal(0.0, 1.0, n)
+    r_a = np.exp(rng.normal(0.0, 0.35, n))
+    r_d = r_a * np.exp(rng.normal(0.25, 0.1, n))
+    w = rng.uniform(0.5, 2.0, n)
+    q = w / w.sum()
+    est, shift, ci = -0.08, 1.7, [-0.12, -0.04]
+    res = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_d, estimate_per_mmhg=est, delivered_shift=shift, weights=w,
+                                    clusters=clusters, ratio_gate_passed=True, ci95_per_mmhg=ci, ci_source='t')
+    sigma2 = q @ (y - mu_a) ** 2
+    nu2_plug, nu2_orth = q @ (r_a - 1.0) ** 2, q @ (2.0 * (r_d - r_a) - (r_a - 1.0) ** 2)
+    assert res['sigma2'] == pytest.approx(sigma2) and res['nu2_plug'] == pytest.approx(nu2_plug)
+    assert res['nu2_orth'] == pytest.approx(nu2_orth) and nu2_orth > 0
+    s_orth, s_plug = np.sqrt(sigma2 * nu2_orth) / shift, np.sqrt(sigma2 * nu2_plug) / shift
+    assert res['s_orth_per_mmhg'] == pytest.approx(s_orth) and res['s_plug_per_mmhg'] == pytest.approx(s_plug)
+    for key, s in (('dml_rv_q1_orth', s_orth), ('dml_rv_q1_plug', s_plug)):
+        f = abs(est) / s
+        assert res[key] == pytest.approx(rv(f), rel=1e-10)
+        assert res[key] ** 2 / (1.0 - res[key]) == pytest.approx(f ** 2, rel=1e-8)   # S^2 RV^2/(1-RV) = beta^2
+    assert res['rv_q1_alpha'] == pytest.approx(rv(0.04 / s_orth)) and res['rv_q1_alpha_case'] == 'nearest_endpoint'
+    assert res['method'] == 'dml_riesz_ovb_chernozhukov_2026' and res['primary_bound'] is True
+    assert res['ols_cinelli_hazlett_rv'] is None and 'df' not in res and 'rv_q1' not in res
+    e = y - mu_a
+    Q = np.bincount(np.unique(clusters, return_inverse=True)[1], weights=q)
+    means = np.bincount(np.unique(clusters, return_inverse=True)[1], weights=q * e) / Q
+    between, unit = np.sum(Q * (means - q @ e) ** 2), q @ (e - q @ e) ** 2
+    cl = res['cluster']
+    assert cl['sigma2_between_share'] == pytest.approx(between / unit) and 0.1 < cl['sigma2_between_share'] < 0.6
+    assert cl['dml_rv_q1_cluster_additive'] == pytest.approx(rv(abs(est) / (np.sqrt(between * nu2_orth) / shift)))
+    assert cl['dml_rv_q1_cluster_additive'] > res['dml_rv_q1_orth']
+    assert 'purely additive place-level' in cl['assumption'] and 'Strezhnev (2026)' in cl['assumption']
+    json.dumps(res, allow_nan=False)
+    # Withheld when the ratio gate fails, or (orthogonal) when nu2_orth <= 0; zero when the CI crosses zero.
+    failed = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_d, estimate_per_mmhg=est, delivered_shift=shift, weights=w,
+                                       ratio_gate_passed=False, ci95_per_mmhg=ci)
+    assert failed['dml_rv_q1_orth'] is None and failed['dml_rv_q1_plug'] is None and failed['rv_q1_alpha'] is None
+    assert failed['withheld_reasons'] == ['ratio_gate_failed'] and failed['nu2_orth'] == pytest.approx(nu2_orth)
+    worse = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_a / 2, estimate_per_mmhg=est, delivered_shift=shift,
+                                      ratio_gate_passed=True)
+    assert worse['nu2_orth'] < 0 and worse['dml_rv_q1_orth'] is None and worse['dml_rv_q1_plug'] is not None
+    assert worse['withheld_reasons'] == ['nu2_orth_nonpositive']
+    crossing = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_d, estimate_per_mmhg=est, delivered_shift=shift,
+                                         ratio_gate_passed=False, ci95_per_mmhg=[-0.15, 0.01])
+    assert crossing['rv_q1_alpha'] == 0.0 and crossing['rv_q1_alpha_case'] == 'interval_crosses_zero'
+    area = rb.compute_dml_ovb_bounds(y[:60], mu_a[:60], r_a[:60], r_d[:60], estimate_per_mmhg=est,
+                                     delivered_shift=shift, clusters=[f'm{i}' for i in range(60)],
+                                     ratio_gate_passed=True)
+    assert area['cluster'] is None                                  # one row per area: no between/within split
+
+
+def test_the_invalid_df_eff_minus_one_rv_adapter_is_gone():
+    assert not hasattr(rb, 'bounds_from_inference')
+
+
+@pytest.mark.parametrize('weighted', [False, True])
+def test_weighted_intercept_identity_tmle_is_exactly_the_hajek_one_step(weighted):
+    v = nuisances(seed=21)
+    n = len(v['y'])
+    w = v['rng'].uniform(0.5, 2.0, n) if weighted else np.ones(n)
+    moved = v['rng'].random(n) < 0.6
+    s = 2.0 * moved
+    q = w / w.sum()
+    res = rb.weighted_intercept_tmle(v['y'], v['mu_a'], v['mu_d'], v['r_a'], delivered_shift=float(q @ s),
+                                     weights=w, likelihood='identity', row_shifts=s, clusters=v['clusters'],
+                                     states=v['states'], r_d=v['r_d'])
+    hajek, _ = an.hajek_influence(v['y'], v['mu_a'], v['mu_d'], v['r_a'], w)
+    assert res['psi'] == pytest.approx(hajek, rel=1e-12, abs=1e-14)
+    assert res['tmle_per_mmhg'] == res['cv_tmle_per_mmhg'] == pytest.approx(hajek / (q @ s), rel=1e-12)
+    assert res['estimator'] == 'weighted_intercept_identity_tmle' and res['diagnostic_only'] is False
+    assert abs(res['moment']) < 1e-12 and res['state_cr1']['se_state_cr1_per_mmhg'] >= res['se_cluster_per_mmhg']
+    assert 'kappa' in res
+
+
+def test_weighted_intercept_logistic_tmle_is_bounded_and_ignores_r_d():
+    v = nuisances(seed=22, binary=True)
+    n = len(v['y'])
+    w = v['rng'].uniform(0.5, 2.0, n)
+    res = rb.weighted_intercept_tmle(v['y'], v['mu_a'], v['mu_d'], v['r_a'], delivered_shift=1.0, weights=w,
+                                     clusters=v['clusters'], states=v['states'])
+    f = fit_weighted_intercept(v['mu_a'], v['mu_d'], v['r_a'], v['y'], w, 'logistic')
+    q = w / w.sum()
+    assert res['psi'] == f.value and res['estimator'] == 'weighted_intercept_logistic_tmle'
+    assert abs(q @ (v['r_a'] * (v['y'] - expit(np.log(v['mu_a'] / (1 - v['mu_a'])) + f.epsilon)))) < 1e-10
+    assert ((np.asarray(f.mu_d) > 0) & (np.asarray(f.mu_d) < 1)).all()
+    # An inflated shifted ratio (e.g. extrapolated off support) moves the legacy r_d TMLE, never this one.
+    wild = v['r_d'] * 25.0
+    legacy = call_cv(dict(v, r_d=wild), delivered_shift=1.0, weights=w, likelihood='logistic')
+    legacy_ok = call_cv(v, delivered_shift=1.0, weights=w, likelihood='logistic')
+    again = rb.weighted_intercept_tmle(v['y'], v['mu_a'], v['mu_d'], v['r_a'], delivered_shift=1.0, weights=w,
+                                       r_d=wild)
+    assert again['psi'] == res['psi'] and abs(legacy['psi'] - legacy_ok['psi']) > 10 * abs(res['psi'] - res[
+        'psi_one_step'])
+    with pytest.raises(ContractError, match='0/1 outcomes'):
+        rb.weighted_intercept_tmle(v['y'] + 0.5, v['mu_a'], v['mu_d'], v['r_a'], delivered_shift=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -456,11 +557,13 @@ def test_run_within_state_attaches_robustness_blocks():
         res = out['results'][label]
         o, cv = res['one_step'], res['cv_tmle']
         assert cv['likelihood'] == 'identity' and cv['one_step_per_mmhg'] == pytest.approx(o['per_mmhg'], rel=1e-10)
-        assert cv['se_cluster_per_mmhg'] > 0 and cv['state_cr1']['g_eff_state'] > 0
+        assert cv['se_cluster_per_mmhg'] > 0 and cv['state_cr1']['g_star_design'] > 0 and cv['diagnostic_only']
         assert res['loo_state']['n_groups'] == 4 and res['loo_county']['n_groups'] == 32
         assert res['loo_state']['full_per_mmhg'] == pytest.approx(o['per_mmhg'], rel=1e-10)
-        assert res['confounding_bounds'] is None or res['confounding_bounds']['se_source'] in (
-            'state_cr1', 'conley_sp100')
+        bounds = res['confounding_bounds']
+        assert bounds['method'] == 'dml_riesz_ovb_chernozhukov_2026' and bounds['ci_source'] == 'state_cr1_t'
+        assert bounds['ci95_per_mmhg'] == pytest.approx(o['ci95_state_cr1_t_per_mmhg'])
+        assert (bounds['dml_rv_q1_orth'] is None) == (not res['ratio_gate']['passed'] or bounds['nu2_orth'] <= 0)
     json.dumps(out['results'], allow_nan=False)
     np.testing.assert_array_equal(out['fits'].r_d['A7-g'][~data.moved], out['fits'].r_a['A7-g'][~data.moved])
 
@@ -601,11 +704,15 @@ def test_score_anchor_stratum_cr1_t_on_the_ratio_influence():
     assert 'se_stratum_cr1_per_mmhg' not in base['one_step']
     assert res['one_step']['per_mmhg'] == base['one_step']['per_mmhg']
     _, _, _, u_ratio, _ = an.per_mmhg_influence(v['y'], v['mu_a'], v['mu_d'], v['r_a'], moved, 2.0, w)
-    st = ws.compute_state_cluster_inference(200 * u_ratio, v['states'], g_eff_df=res['g_eff'])
     o = res['one_step']
+    st = ws.compute_state_cluster_inference(200 * u_ratio, v['states'], weights=w, r_a=v['r_a'],
+                                            se_floor=o['se_cluster_per_mmhg'])
     assert o['se_stratum_cr1_per_mmhg'] == pytest.approx(st['se_state_cr1'], rel=1e-12)
-    assert o['t_crit_stratum_cr1'] == pytest.approx(st['t_crit']) and o['g_eff_stratum'] == pytest.approx(
-        st['g_eff_state'])
+    assert o['se_stratum_cr1_per_mmhg'] >= o['se_cluster_per_mmhg'] == o['se_cluster_floor_per_mmhg']
+    assert o['t_crit_stratum_cr1'] == pytest.approx(st['t_crit']) and o['g_eff_stratum_realized'] == pytest.approx(
+        st['g_eff_state_realized'])
+    assert o['df_stratum_cr1'] >= 1.0 and o['g_star_design'] == pytest.approx(
+        ws.design_cluster_dof(v['states'], weights=w, r_a=v['r_a'])['g_star_design'])
     b, se, t = o['per_mmhg'], o['se_stratum_cr1_per_mmhg'], o['t_crit_stratum_cr1']
     assert o['ci95_stratum_cr1_t_per_mmhg'] == pytest.approx([b - t * se, b + t * se])
 
@@ -626,14 +733,16 @@ def test_run_anchor_attaches_cv_tmle_loo_stratum_and_bounds(binary):
             res = block[label]
             o, cv = res['one_step'], res['cv_tmle']
             assert cv['likelihood'] == ('logistic' if binary else 'identity')
+            assert cv['estimator'] == ('weighted_intercept_logistic_tmle' if binary else 'r_d_clever_covariate_cv_tmle')
+            assert cv['diagnostic_only'] is (not binary)
             assert cv['one_step_per_mmhg'] == pytest.approx(o['per_mmhg'], rel=1e-9)
             assert cv['delivered_shift_mmhg'] == pytest.approx(res['delivered_shift_mmhg'], rel=1e-12)
             assert cv['state_cr1']['n_states'] == 4 and o['stratum_inference']['n_states'] == 4
             assert res['loo_stratum']['n_groups'] == 4
             assert res['loo_stratum']['full_per_mmhg'] == pytest.approx(o['per_mmhg'], rel=1e-10)
             bounds = res['confounding_bounds']
-            if bounds is not None:
-                assert bounds['se_source'] in ('stratum_cr1', 'cluster')
-                assert (bounds['approximate_continuous_e_value'] is None) == binary
+            assert bounds['method'] == 'dml_riesz_ovb_chernozhukov_2026' and bounds['outcome_kind'] == data.outcome_kind
+            assert bounds['ratio_gate_passed'] == res['ratio_gate']['passed'] and 'rv_q1' not in bounds
+            assert bounds['cluster'] is not None and 0.0 <= bounds['cluster']['sigma2_between_share'] <= 1.0
     payload = an.anchor_payload('t', 'y', 'u', run)
     json.dumps(payload['results'], allow_nan=False)

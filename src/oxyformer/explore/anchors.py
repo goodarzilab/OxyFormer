@@ -66,6 +66,22 @@ convention, and it is stricter than the standalone scripts, which counted the qu
 cluster itself (birth anchors) or applied a child-level covariate caliper (Peru).
 Censuses can therefore differ slightly from those exploratory runs.
 
+Milestone D audit remediation (``brood-conclave`` 2026-12-03):
+
+* C2: Peru ENDES 2023-2024 is a rotating panel of sampling clusters, so the inference
+  atom is the *persistent physical PSU* (department ``HV024`` + ``UBIGEO`` + ``HV001``,
+  never year-prefixed; ``endes.py``'s ``panel_cluster_id``). Outer folds, inner Platt
+  calibration groups, support comparator counts, cluster SEs and the permutation null
+  all use it; year-specific exposures and outcomes stay on their own rows as
+  ``exposure_units`` (``year:PSU``), on which exposure must be constant.
+* C1 / C9: stratum ``CR1 + t`` intervals use outcome-blind design-based degrees of
+  freedom and are floored at the cluster SE of the same ratio influence function.
+* C3 / C4 / C8: binary endpoints are targeted by the bounded weighted-intercept logistic
+  TMLE; every estimate carries the outcome-blind ratio gate of its g learner (A7-g,
+  B0_gbm_origin, B0_logit_origin) under its scheme's target law, the run reports the
+  selected learner and inference tier per scheme, and confounding bounds are the
+  Chernozhukov et al. (2026) DML/Riesz values.
+
 ``tabicl``, ``torch`` and ``wandb`` are imported only when a TabICL learner is
 built, a device is resolved or a W&B run starts. The module and its offline tests
 run without them.
@@ -74,6 +90,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from hashlib import sha256
 from importlib import import_module
 import inspect
 import json
@@ -88,6 +105,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.model_selection import GroupKFold
 
 from oxyformer.explore.within_state import (
+    INFERENCE_TIERS,
     MAX_G_ORIGINAL_ROWS,
     MAX_Q_CONTEXT_ROWS,
     TABICL_CLASSIFIER_FILE,
@@ -109,12 +127,16 @@ from oxyformer.explore.within_state import (
     default_checkpoint,
     deterministic_subsample_idx,
     encode_features_onehot,
+    evaluate_ratio_gate,
     fit_cross_fitted_within_state,
     fit_platt_calibrated_origin,
     fit_state_stats,
     gbm_classifier_factory,
     gbm_regressor_factory,
+    logit_classifier_factory,
     make_balanced_county_folds,
+    select_g_learner,
+    summarize_null_draws,
     tabicl_classifier_factory,
     tabicl_regressor_factory,
     verify_checkpoint,
@@ -324,6 +346,7 @@ class PeruEndesSpec:
     weight_field: str = 'HV005'
     weight_divisor: float = 1_000_000.0
     covariates: tuple[str, ...] = PERU_BASELINE_COVARIATES
+    municipality_field: str = 'UBIGEO'      # part of the persistent physical PSU key (endes.py panel_cluster_id)
 
 
 def validate_peru_endes_spec(spec: PeruEndesSpec | Mapping[str, Any] | None = None, **overrides: Any) -> PeruEndesSpec:
@@ -335,7 +358,7 @@ def validate_peru_endes_spec(spec: PeruEndesSpec | Mapping[str, Any] | None = No
     _check(not hits, f'peru_endes: {hits} are forbidden (WHO altitude-adjusted Hb or anthropometry); '
                      'only raw unadjusted HC53 / 10 is approved')
     expected = dict(outcome_field='HC53', status_field='HC55', age_field='HC1', exposure_field='HV040',
-                    cluster_field='HV001', stratum_field='HV024', weight_field='HV005')
+                    cluster_field='HV001', stratum_field='HV024', weight_field='HV005', municipality_field='UBIGEO')
     for name, value in expected.items():
         _check(getattr(spec, name) == value, f'peru_endes: {name} must be {value!r}, got {getattr(spec, name)!r}')
     _check(spec.hb_divisor == 10.0, 'peru_endes: haemoglobin is HC53 / 10 g/dL')
@@ -408,7 +431,11 @@ def validate_colombia_dane_spec(spec: ColombiaDaneSpec | Mapping[str, Any] | Non
 
 @dataclass(frozen=True)
 class AnchorFrame:
-    """Analysis rows for one anchor; ``a`` is constant within each cluster and clusters nest in strata."""
+    """Analysis rows for one anchor; clusters nest in strata.
+
+    ``a`` is constant within each exposure unit: the cluster itself, or with
+    ``exposure_units`` (Peru) the year-specific cell of a persistent physical PSU.
+    """
     anchor: str
     ids: np.ndarray
     a: np.ndarray
@@ -421,6 +448,8 @@ class AnchorFrame:
     outcome_kind: OutcomeKind
     survey_weights: np.ndarray | None = None
     audit: Mapping[str, Any] | None = None
+    # Year-specific exposure cells nested in the persistent ``clusters`` (Peru panel PSUs); None: the clusters.
+    exposure_units: np.ndarray | None = None
 
 
 def _require_columns(frame: pd.DataFrame, columns: Sequence[str], what: str) -> None:
@@ -512,10 +541,16 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
 
     Only the approved columns are read: the outcome is ``HC53 / 10`` g/dL for measured
     children (``HC55 == 0``, valid ``HC53`` in 30-250) aged 4-59 months (``HC1``), and
-    the exposure is the deficit at cluster altitude ``HV040``. Clusters are
-    year-prefixed ``HV001`` (panels share numbers across years); strata are the
-    departments ``HV024``; survey weights are ``HV005 / 1e6``. Adjusted Hb and
-    anthropometry columns present in RECH6 are never touched.
+    the exposure is the deficit at cluster altitude ``HV040``. Strata are the departments
+    ``HV024``; survey weights are ``HV005 / 1e6``. Adjusted Hb and anthropometry columns
+    present in RECH6 are never touched.
+
+    Clusters are persistent physical PSUs (audit C2): ``HV024:UBIGEO:HV001``, the
+    rotating-panel key of ``endes.py`` ``panel_cluster_id`` (``HV024:HV001`` when a RECH0
+    module lacks ``UBIGEO``; ``audit['panel_key']`` records which). A site sampled in 2023
+    and 2024 is one cluster, so it can never be split across outer folds, inner calibration
+    folds, comparator counts, cluster SEs or the permutation null. Each year keeps its own
+    rows and its own altitude in ``exposure_units`` (``YEAR:PSU``).
     """
     spec = validate_peru_endes_spec(spec)
     _check(bool(modules_by_year), 'peru_endes: no survey years supplied')
@@ -525,8 +560,14 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
     asset_covariates = tuple(c for c in spec.covariates if c in PERU_ASSET_COVARIATES)
     frames, audit = [], dict(years={}, absent_covariates={})
     for year in sorted(modules_by_year):
+        _check({'RECH0', 'RECH23', 'RECH6'} <= set(modules_by_year[year]),
+               f'peru_endes {year}: RECH0, RECH23 and RECH6 required')
+    # One key for every year, so a panel site can never get two spellings: UBIGEO only when all years carry it.
+    has_ubigeo = all(spec.municipality_field in _clean_columns(modules_by_year[year]['RECH0'].head(0)).columns
+                     for year in modules_by_year)
+    panel_key = 'HV024+UBIGEO+HV001' if has_ubigeo else 'HV024+HV001'
+    for year in sorted(modules_by_year):
         modules = modules_by_year[year]
-        _check({'RECH0', 'RECH23', 'RECH6'} <= set(modules), f'peru_endes {year}: RECH0, RECH23 and RECH6 required')
         r0, r23, r6 = (_clean_columns(modules[k]) for k in ('RECH0', 'RECH23', 'RECH6'))
         base6 = ['HHID', 'HC0', spec.outcome_field, spec.status_field, spec.age_field]
         base0 = ['HHID', spec.cluster_field, spec.weight_field, spec.stratum_field, spec.exposure_field]
@@ -534,7 +575,8 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         _require_columns(r0, base0, f'peru_endes {year} RECH0')
         _require_columns(r23, ['HHID'], f'peru_endes {year} RECH23')
         keep6 = list(dict.fromkeys(base6 + [c for c in child_covariates if c in r6.columns]))
-        keep0 = base0 + [c for c in household_covariates if c in r0.columns]
+        keep0 = (base0 + ([spec.municipality_field] if has_ubigeo else [])
+                 + [c for c in household_covariates if c in r0.columns])
         keep23 = ['HHID'] + [c for c in asset_covariates if c in r23.columns]
         for name, frame in (('RECH0', r0), ('RECH23', r23), ('RECH6', r6)):
             frame['HHID'] = _normalize_hhid(frame['HHID'], f'peru_endes {year} {name}')
@@ -563,7 +605,13 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         _check(not (stratum.isna() | cluster.isna() | line.isna()).any(),
                f'peru_endes {year}: missing {spec.stratum_field}, {spec.cluster_field} or HC0 codes')
         merged['_stratum'] = _zfill(stratum, 2)
-        merged['_cluster'] = f'{year}:' + cluster
+        if has_ubigeo:
+            ubigeo = _zfill(integer_codes(merged[spec.municipality_field], f'peru_endes {year} UBIGEO'), 6)
+            _check(not ubigeo.isna().any(), f'peru_endes {year}: missing UBIGEO codes')
+            merged['_cluster'] = merged['_stratum'] + ':' + ubigeo + ':' + cluster
+        else:
+            merged['_cluster'] = merged['_stratum'] + ':' + cluster
+        merged['_unit'] = f'{year}:' + merged['_cluster']
         merged['_id'] = f'{year}:' + merged['HHID'] + ':' + line
         audit['years'][int(year)] = dict(n_rech6=int(len(r6)), n_eligible=int(len(merged)))
         frames.append(merged)
@@ -573,14 +621,23 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
     _check(not _forbidden_hits(feature_names, PERU_FORBIDDEN_FIELDS), 'peru_endes: forbidden column leaked')
     _check(len(df) > 0, 'peru_endes: no eligible children')
     X = df[list(feature_names)].apply(_numeric).to_numpy(dtype=np.float64)
-    a, clusters = df['_a'].to_numpy(np.float64), df['_cluster'].to_numpy()
-    cluster_table(a, clusters, df['_stratum'].to_numpy())   # HV040 is documented cluster altitude
+    a, clusters, units = df['_a'].to_numpy(np.float64), df['_cluster'].to_numpy(), df['_unit'].to_numpy()
+    # HV040 is the documented cluster altitude of one survey year; a panel PSU may differ across years.
+    table = cluster_table(a, units, df['_stratum'].to_numpy(), psus=clusters)
+    years_per_psu = df.groupby('_cluster')[YEAR_TERM].nunique()
+    cross_year = years_per_psu.index[years_per_psu > 1]
+    unit_a = pd.Series(table.a, index=table.labels)
+    unit_psu = pd.Series(table.psus, index=table.labels)
+    spread = unit_a.groupby(unit_psu).agg(lambda v: float(v.max() - v.min()))
     audit.update(n_rows=int(len(df)), n_clusters=int(df['_cluster'].nunique()),
-                 n_strata=int(df['_stratum'].nunique()))
+                 n_exposure_units=int(df['_unit'].nunique()), n_strata=int(df['_stratum'].nunique()),
+                 panel_key=panel_key,
+                 n_cross_year_psus=int(len(cross_year)),
+                 n_cross_year_psus_exposure_changed=int((spread.reindex(cross_year) > EXPOSURE_TOLERANCE_MMHG).sum()))
     return AnchorFrame(anchor='peru_endes', ids=df['_id'].to_numpy(dtype=object), a=a,
                        y=df['_y'].to_numpy(np.float64), X=X, clusters=clusters, strata=df['_stratum'].to_numpy(),
                        feature_names=feature_names, outcome='hb_g_dl', outcome_kind='continuous',
-                       survey_weights=df['_w'].to_numpy(np.float64), audit=audit)
+                       survey_weights=df['_w'].to_numpy(np.float64), audit=audit, exposure_units=units)
 
 
 _MISSING_AREA_TEXT = frozenset({'', 'NAN', 'NONE', '<NA>'})
@@ -944,14 +1001,20 @@ def load_colombia_dane_frame(births: pd.DataFrame, muni_exposure: pd.DataFrame,
 
 @dataclass(frozen=True)
 class ClusterTable:
-    labels: np.ndarray       # sorted unique cluster labels
+    labels: np.ndarray       # sorted unique cluster (exposure-unit) labels
     inverse: np.ndarray      # row -> cluster position
     a: np.ndarray            # exposure per cluster
     strata: np.ndarray       # stratum per cluster
+    psus: np.ndarray | None = None   # persistent physical PSU per exposure unit (None: each unit is its own PSU)
 
 
-def cluster_table(a: Any, clusters: Any, strata: Any) -> ClusterTable:
-    """One row per cluster; requires constant exposure within a cluster and clusters nested in strata."""
+def cluster_table(a: Any, clusters: Any, strata: Any, *, psus: Any = None) -> ClusterTable:
+    """One row per cluster; requires constant exposure within a cluster and clusters nested in strata.
+
+    With ``psus`` (aligned with the rows) the ``clusters`` are exposure units (e.g. a survey
+    year's cell) nested in persistent physical PSUs: every unit must lie in one PSU and
+    every PSU in one stratum; exposure may then differ between a PSU's units.
+    """
     a, clusters, strata = np.asarray(a, dtype=np.float64), np.asarray(clusters), np.asarray(strata)
     _check(a.shape == clusters.shape == strata.shape and a.ndim == 1, 'cluster inputs are misaligned')
     _check(bool(np.isfinite(a).all()), 'exposure must be finite')
@@ -964,7 +1027,16 @@ def cluster_table(a: Any, clusters: Any, strata: Any) -> ClusterTable:
     _check(bool((hi - lo <= EXPOSURE_TOLERANCE_MMHG).all()),
            'exposure varies within a cluster; cluster-level designs need cluster-assigned exposure')
     _check(bool((strata == strata[first][inverse]).all()), 'a cluster spans more than one stratum')
-    return ClusterTable(labels=labels, inverse=inverse, a=a[first], strata=strata[first])
+    unit_psus = None
+    if psus is not None:
+        psus = np.asarray(psus)
+        _check(psus.shape == clusters.shape, 'physical PSUs are misaligned with the exposure units')
+        _check(bool((psus == psus[first][inverse]).all()), 'an exposure unit spans more than one physical PSU')
+        _, p_first, p_inverse = np.unique(psus, return_index=True, return_inverse=True)
+        _check(bool((strata == strata[p_first][p_inverse.reshape(-1)]).all()),
+               'a physical PSU spans more than one stratum')
+        unit_psus = psus[first]
+    return ClusterTable(labels=labels, inverse=inverse, a=a[first], strata=strata[first], psus=unit_psus)
 
 
 @dataclass(frozen=True)
@@ -987,25 +1059,58 @@ class ClusterSupport:
         _check(self.n_targets > 0, 'no supported targets')
         return float(self.cluster_support.delta * self.n_movers / self.n_targets)
 
+    @property
+    def moved_unaligned(self) -> np.ndarray:
+        """Rows that would move under the legacy pool-occupancy rule (census diagnostic, audit C7)."""
+        legacy = self.cluster_support.moved_unaligned
+        return self.moved if legacy is None else legacy[self.clusters.inverse]
+
+    @property
+    def n_movers_unaligned(self) -> int:
+        return int(self.moved_unaligned.sum())
+
 
 def compute_cluster_support(a: Any, strata: Any, clusters: Any, *, delta: float, bin_width: float = 2.0,
                             min_bin_clusters: int = 2, caliper: float = 2.0,
-                            cluster_covariates: np.ndarray | None = None) -> ClusterSupport:
+                            cluster_covariates: np.ndarray | None = None, exposure_units: Any = None,
+                            align_destination_to_target: bool = True) -> ClusterSupport:
     """Outcome-blind interior-bin support over clusters, broadcast to their rows.
 
-    Delegates to ``compute_within_state_support`` on one row per cluster: a bin is
+    Delegates to ``compute_within_state_support`` on one row per exposure cell: a bin is
     occupied when at least ``min_bin_clusters`` *other* clusters of the stratum lie in
     it, strictly inside the stratum's first and last bins; a cluster moves when every
-    bin on its shift path is occupied. ``cluster_covariates`` (one row per sorted
-    cluster label) optionally adds the ``caliper``-IQR neighbourhood.
+    bin on its shift path is occupied and (``align_destination_to_target``, default; audit
+    C7) holds at least ``min_bin_clusters`` other *target* clusters, the pool the ratio
+    is trained on. ``cluster_covariates`` (one row per sorted cell label) optionally adds
+    the ``caliper``-IQR neighbourhood.
+
+    With ``exposure_units`` (rows' year-specific cells nested in the persistent
+    ``clusters``, audit C2) support is classified per exposure unit, but comparators are
+    counted as distinct physical PSUs and a unit's own PSU (its other survey years) never
+    counts as its comparator.
     """
-    table = cluster_table(a, clusters, strata)
+    if exposure_units is None:
+        table = cluster_table(a, clusters, strata)
+    else:
+        table = cluster_table(a, exposure_units, strata, psus=clusters)
     X_c = np.zeros((len(table.labels), 1)) if cluster_covariates is None else np.asarray(cluster_covariates, float)
     _check(X_c.ndim == 2 and X_c.shape[0] == len(table.labels), 'cluster covariates need one row per cluster')
     support = compute_within_state_support(table.a, X_c, table.strata, delta=delta, caliper=caliper,
-                                           bin_width=bin_width, min_bin_tracts=min_bin_clusters)
+                                           bin_width=bin_width, min_bin_tracts=min_bin_clusters,
+                                           align_destination_to_target=align_destination_to_target,
+                                           comparator_groups=table.psus)
     return ClusterSupport(supported=support.supported[table.inverse], moved=support.moved[table.inverse],
                           cluster_support=support, clusters=table)
+
+
+def compute_frame_support(frame: AnchorFrame, *, delta: float, **kwargs: Any) -> ClusterSupport:
+    """:func:`compute_cluster_support` on an :class:`AnchorFrame`, always forwarding its ``exposure_units``.
+
+    For Peru this counts comparators as persistent physical PSUs while classifying each
+    survey year's cell; for the other anchors it is ``compute_cluster_support`` unchanged.
+    """
+    return compute_cluster_support(frame.a, frame.strata, frame.clusters, delta=delta,
+                                   exposure_units=frame.exposure_units, **kwargs)
 
 
 def cluster_capped_subsample(ids: Any, clusters: Any, per_cluster_cap: int,
@@ -1029,8 +1134,8 @@ def cluster_capped_subsample(ids: Any, clusters: Any, per_cluster_cap: int,
     return np.sort(np.concatenate(keep)) if keep else np.array([], dtype=int), counts
 
 
-def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: Any,
-                                   seed: int = NULL_SEED) -> tuple[np.ndarray, np.ndarray]:
+def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: Any, seed: int = NULL_SEED, *,
+                                   exposure_units: Any = None) -> tuple[np.ndarray, np.ndarray]:
     """Falsification null: permute cluster exposures across the clusters of each stratum.
 
     Exposure is assigned per cluster (PSU altitude, canton or municipality deficit),
@@ -1039,16 +1144,38 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
     design. Each stratum keeps its multiset of cluster exposures. ``Y``, ``X``, target
     and ``moved`` stay fixed (``moved`` is returned as a copy), so the null delivers
     the original shift and its true effect is zero given the stratum.
+
+    With ``exposure_units`` (year cells of persistent physical PSUs ``clusters``, audit
+    C2) the permutation acts on physical PSUs: each PSU draws one donor PSU of its
+    stratum and its units take the donor's units' exposures slot by slot (units sorted by
+    label, e.g. survey year; a donor with fewer units is reused cyclically), so a site's
+    years move together exactly as the real design assigns them.
     """
     moved = np.asarray(moved, dtype=bool)
-    table = cluster_table(a, clusters, strata)
+    if exposure_units is None:
+        table = cluster_table(a, clusters, strata)
+        _check(moved.shape == table.inverse.shape, 'moved is misaligned')
+        rng = np.random.default_rng(seed)
+        a_cluster = table.a.copy()
+        for stratum in sorted(np.unique(table.strata).tolist()):
+            members = np.flatnonzero(table.strata == stratum)
+            a_cluster[members] = table.a[rng.permutation(members)]
+        return a_cluster[table.inverse], moved.copy()
+    table = cluster_table(a, exposure_units, strata, psus=clusters)
     _check(moved.shape == table.inverse.shape, 'moved is misaligned')
     rng = np.random.default_rng(seed)
-    a_cluster = table.a.copy()
-    for stratum in sorted(np.unique(table.strata).tolist()):
-        members = np.flatnonzero(table.strata == stratum)
-        a_cluster[members] = table.a[rng.permutation(members)]
-    return a_cluster[table.inverse], moved.copy()
+    psu_labels, unit_psu = np.unique(table.psus, return_inverse=True)
+    unit_psu = unit_psu.reshape(-1)
+    units_of = [np.flatnonzero(unit_psu == p) for p in range(len(psu_labels))]   # sorted by unit label
+    psu_stratum = np.asarray([table.strata[u[0]] for u in units_of])
+    a_unit = table.a.copy()
+    for stratum in sorted(np.unique(psu_stratum).tolist()):
+        members = np.flatnonzero(psu_stratum == stratum)
+        for recipient, donor in zip(members, members[rng.permutation(len(members))]):
+            donor_units = units_of[donor]
+            for slot, unit in enumerate(units_of[recipient]):
+                a_unit[unit] = table.a[donor_units[slot % len(donor_units)]]
+    return a_unit[table.inverse], moved.copy()
 
 
 # ---------------------------------------------------------------------------
@@ -1145,10 +1272,11 @@ def default_anchor_q_learners(outcome_kind: str, regressor_checkpoint: str | Pat
 
 def default_anchor_g_learners(classifier_checkpoint: str | Path, device: str,
                               n_estimators: int = 4) -> list[GLearner]:
-    """``A7-g`` (TabICLv2 origin classifier) and the ``B0_gbm_origin`` comparator."""
+    """The three gate candidates: ``A7-g`` (TabICLv2), ``B0_gbm_origin`` and the smooth ``B0_logit_origin``."""
     return [GLearner('A7-g', tabicl_classifier_factory(classifier_checkpoint, device, n_estimators), seed=2207,
                      original_cap=MAX_G_ORIGINAL_ROWS),
-            GLearner('B0_gbm_origin', gbm_classifier_factory, seed=3301)]
+            GLearner('B0_gbm_origin', gbm_classifier_factory, seed=3301),
+            GLearner('B0_logit_origin', logit_classifier_factory, seed=4401, score='decision')]
 
 
 def default_anchor_null_learners(outcome_kind: str, regressor_checkpoint: str | Path,
@@ -1181,7 +1309,11 @@ def resolve_device(device: str | None = None) -> str:
 
 @dataclass(frozen=True)
 class AnchorInputs:
-    """Eligible rows: ``target`` rows are scored; every row may train Q. Clusters nest in strata."""
+    """Eligible rows: ``target`` rows are scored; every row may train Q. Clusters nest in strata.
+
+    ``clusters`` are the inference atoms (outer folds, inner calibration, cluster SEs); with
+    ``exposure_units`` they are persistent physical PSUs whose year cells carry the exposure.
+    """
     ids: np.ndarray
     a: np.ndarray
     y: np.ndarray
@@ -1191,6 +1323,7 @@ class AnchorInputs:
     target: np.ndarray
     moved: np.ndarray
     outcome_kind: str = 'continuous'
+    exposure_units: np.ndarray | None = None   # year cells of persistent physical PSUs (Peru); None: the clusters
 
     def __post_init__(self) -> None:
         _check(self.outcome_kind in OUTCOME_KINDS, f'outcome_kind must be one of {OUTCOME_KINDS}')
@@ -1198,7 +1331,10 @@ class AnchorInputs:
         if self.outcome_kind == 'binary':           # binary is strict; an explicit continuous kind may take any values
             _check(bool(np.isfinite(y).all() and np.isin(y, (0.0, 1.0)).all()),
                    'a binary anchor outcome must be coded 0/1')
-        cluster_table(self.a, self.clusters, self.strata)
+        if self.exposure_units is None:
+            cluster_table(self.a, self.clusters, self.strata)
+        else:
+            cluster_table(self.a, self.exposure_units, self.strata, psus=self.clusters)
         _check(not (np.asarray(self.moved, bool) & ~np.asarray(self.target, bool)).any(),
                'moved rows must be targets')
 
@@ -1213,9 +1349,11 @@ def anchor_inputs_from_frame(frame: AnchorFrame, support: ClusterSupport,
                              rows: np.ndarray | None = None) -> AnchorInputs:
     """Inputs over ``rows`` (default all) of ``frame``; support targets and movers come from ``support``."""
     rows = np.arange(len(frame.ids)) if rows is None else np.asarray(rows)
+    units = None if frame.exposure_units is None else np.asarray(frame.exposure_units)[rows]
     return AnchorInputs(ids=frame.ids[rows], a=frame.a[rows], y=frame.y[rows], X=frame.X[rows],
                         clusters=frame.clusters[rows], strata=frame.strata[rows],
-                        target=support.supported[rows], moved=support.moved[rows], outcome_kind=frame.outcome_kind)
+                        target=support.supported[rows], moved=support.moved[rows], outcome_kind=frame.outcome_kind,
+                        exposure_units=units)
 
 
 WEIGHT_SCHEMES = ('equal_cluster', 'equal_unit', 'survey')
@@ -1376,10 +1514,12 @@ def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fo
     """Weighted one-step and Hajek estimates per delivered mmHg with every permanent reporting invariant.
 
     With ``states`` (strata aligned with the rows) the one-step block also carries
-    stratum-clustered ``CR1 + t(df_eff - 1)`` inference
-    (``within_state.compute_state_cluster_inference``) on ``n`` times the per-mmHg ratio
-    influence, i.e. ``U_s = sum_{i in s} u_i`` as for the cluster SE, with ``df_eff``
-    capped at the cluster ``G_eff``.
+    stratum-clustered ``CR1 + t`` inference (``within_state.compute_state_cluster_inference``)
+    on ``n`` times the per-mmHg ratio influence, i.e. ``U_s = sum_{i in s} u_i`` as for the
+    cluster SE. Its ``df`` is the outcome-blind design-based Riesz-mass ``G*_design`` of the
+    target weights and ``r_a`` (floored at 2; audit C1) and the CR1 SE is floored at the
+    cluster SE of the same ratio influence (no Conley SE exists for the anchors), so
+    ``ci95_stratum_cr1_t_per_mmhg`` is never narrower than the cluster interval's SE.
     """
     y, mu_a, mu_d, r_a = (np.asarray(v, dtype=np.float64) for v in (y, mu_a, mu_d, r_a))
     fold_ids, clusters, moved = np.asarray(fold_ids), np.asarray(clusters), np.asarray(moved, dtype=bool)
@@ -1431,9 +1571,11 @@ def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fo
     if states is not None:
         states = np.asarray(states)
         _check(states.shape == (n,), 'states are misaligned')
-        st = compute_state_cluster_inference(n * u_ratio, states, g_eff_df=inf['g_eff'])
+        st = compute_state_cluster_inference(n * u_ratio, states, weights=w, r_a=r_a, se_floor=inf['se_cluster'])
         se_s, t_s = st['se_state_cr1'], st['t_crit']
-        stratum = dict(se_stratum_cr1_per_mmhg=se_s, t_crit_stratum_cr1=t_s, g_eff_stratum=st['g_eff_state'],
+        stratum = dict(se_stratum_cr1_per_mmhg=se_s, se_stratum_cr1_unfloored_per_mmhg=st['se_state_cr1_unfloored'],
+                       se_cluster_floor_per_mmhg=inf['se_cluster'], t_crit_stratum_cr1=t_s, df_stratum_cr1=st['df'],
+                       g_star_design=st['g_star_design'], g_eff_stratum_realized=st['g_eff_state_realized'],
                        ci95_stratum_cr1_t_per_mmhg=None if se_s is None else [beta - t_s * se_s, beta + t_s * se_s],
                        stratum_inference=st)
     return dict(
@@ -1447,8 +1589,10 @@ def score_anchor_estimate(label: str, y: Any, mu_a: Any, mu_d: Any, r_a: Any, fo
         one_step=dict(psi=psi, per_mmhg=beta, se_iid_per_mmhg=inf['se_iid'], se_cluster_per_mmhg=se,
                       ci95_cluster_per_mmhg=[beta - Z95 * se, beta + Z95 * se], inference=inf,
                       se_fixed_shift_per_mmhg=inf_fixed['se_cluster'] / delivered,
+                      se_fixed_dose_cluster_per_mmhg=inf_fixed['se_cluster'] / delivered,
                       inference_fixed_shift=inf_fixed, **stratum),
-        hajek_one_step=dict(psi=psi_h, per_mmhg=beta_h, se_cluster_per_mmhg=se_h,
+        hajek_one_step=dict(psi=psi_h, per_mmhg=beta_h, estimator='hajek_weighted_intercept_identity_tmle',
+                            se_cluster_per_mmhg=se_h,
                             ci95_cluster_per_mmhg=[beta_h - Z95 * se_h, beta_h + Z95 * se_h],
                             s_max=inf_h['s_max'], g_eff=inf_h['g_eff'], inference=inf_h,
                             se_fixed_shift_per_mmhg=inf_h_fixed['se_cluster'] / delivered,
@@ -1484,7 +1628,13 @@ def fit_weighted_platt_calibrated_origin(
     weights reuse ``within_state.fit_platt_calibrated_origin`` unchanged. Otherwise each
     original row's factual (label 0) and shifted (label 1) pair carries its weight:
 
-    Rows are first capped by the outcome-blind hash rank when ``cap`` is set. The inner
+    Rows are first capped when ``cap`` is set (audit C8): for non-uniform weights the cap
+    is a deterministic, hash-ordered systematic probability-proportional-to-size draw with
+    inclusion probabilities ``pi_i = min(1, c w_i)`` summing to ``cap``
+    (:func:`weighted_deterministic_subsample_idx`), so the capped originals are a sample of
+    the target law ``P_w`` itself (e.g. ``equal_cluster`` or survey ``HV005`` weights) and
+    each keeps the residual design weight ``w_i / pi_i`` (constant unless a weight
+    saturated ``pi_i = 1``; constant residual weights train the uniform path). The inner
     folds then split the original rows by cluster, before any resampling, and out-of-fold
     logits are taken on the original validation pairs; Platt scaling is fitted on them with
     the pair weights. Training (inner and final) depends on the classifier:
@@ -1518,9 +1668,19 @@ def fit_weighted_platt_calibrated_origin(
                                                     score=score, eval_mode=eval_mode, F_eval_shifted=F_eval_shifted)
         return (*ratios, dict(diag, weighting='uniform'))
     keep = np.arange(len(F0))
-    if cap is not None:                             # outcome-blind hash cap on positive-weight originals
+    sampling = None
+    if cap is not None and len(F0) > cap:           # outcome-blind PPS cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
-        keep = deterministic_subsample_idx(ids_pos, cap=cap, salt=f'{salt}-{seed}')
+        keep, pi = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}')
+        w = np.where(pi > 0, w / np.where(pi > 0, pi, 1.0), 0.0)
+        sampling = dict(cap_sampling='weighted_pps_systematic', n_candidates=int(len(F0)),
+                        n_saturated=int((pi[keep] >= 1.0).sum()))
+        if np.allclose(w[keep] / w[keep].mean(), 1.0, rtol=0.0, atol=1e-9):
+            *ratios, diag = fit_platt_calibrated_origin(
+                F0[keep], F1[keep], F_eval, clusters[keep], make_classifier, seed=seed, ids=ids_pos[keep],
+                cap=None, salt=salt, inner_splits=inner_splits, score=score, eval_mode=eval_mode,
+                F_eval_shifted=F_eval_shifted)
+            return (*ratios, dict(diag, weighting='weighted_pps_cap_uniform', **sampling))
     F0, F1, clusters, w = F0[keep], F1[keep], clusters[keep], w[keep] / w[keep].mean()
     _check(len(np.unique(clusters)) >= inner_splits, 'fewer clusters than inner folds')
     first = make_classifier(seed)                  # also the first inner model (seed + 0)
@@ -1565,8 +1725,45 @@ def fit_weighted_platt_calibrated_origin(
     platt = _fit_platt(oof, y_pair, sample_weight=np.concatenate([w, w]))
     diag = dict(slope=float(platt.coef_[0, 0]), intercept=float(platt.intercept_[0]), eval_mode=eval_mode,
                 n_originals=int(len(F0)), n_pairs=int(2 * len(F0)), inner_folds=inner,
-                weighting='sample_weight' if weighted else 'weighted_resample')
+                weighting='sample_weight' if weighted else 'weighted_resample', **(sampling or {}))
     return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
+
+
+def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt: str) -> tuple[np.ndarray, np.ndarray]:
+    """Deterministic systematic PPS sample of ``cap`` rows with inclusion probability proportional to ``weights``.
+
+    Outcome-blind: reads ids and target weights only. Inclusion probabilities are
+    ``pi_i = min(1, c w_i)`` with ``c`` set (iteratively, for saturated rows) so that
+    ``sum pi = cap``. Rows are ordered by ``sha256(salt:id)`` and selected by systematic
+    sampling from a start in ``[0, 1)`` that is itself a hash of ``salt``, so every row is
+    drawn at most once, exactly ``cap`` rows are drawn and the draw is reproducible.
+    Returns the sorted kept positions and ``pi`` for every row.
+    """
+    _check(type(cap) is int and cap >= 1, 'cap must be a positive integer')
+    ids = np.asarray(ids)
+    w = np.asarray(weights, dtype=np.float64)
+    _check(w.shape == ids.shape and np.isfinite(w).all() and (w >= 0).all(), 'PPS weights are invalid')
+    positive = w > 0
+    _check(int(positive.sum()) >= cap, 'fewer positive-weight rows than the cap')
+    pi = np.zeros(len(w))
+    saturated = np.zeros(len(w), dtype=bool)
+    for _ in range(len(w) + 1):
+        free = positive & ~saturated
+        pi[saturated] = 1.0
+        pi[free] = (cap - saturated.sum()) * w[free] / w[free].sum()
+        over = free & (pi >= 1.0)
+        if not over.any():
+            break
+        saturated |= over
+    order = np.argsort(np.asarray([sha256(f'{salt}:{oid}'.encode()).hexdigest() for oid in ids.tolist()]),
+                       kind='stable')
+    order = order[positive[order]]
+    cumulative = np.cumsum(pi[order])
+    start = int(sha256(f'{salt}:systematic-start'.encode()).hexdigest()[:13], 16) / float(16 ** 13)
+    points = start + np.arange(cap)
+    picks = np.minimum(np.searchsorted(cumulative, points, side='right'), len(order) - 1)
+    keep = np.unique(order[picks])
+    return np.sort(keep), pi
 
 
 def fit_weighted_g_cross_fit(
@@ -1645,15 +1842,21 @@ def _scheme_g_fits(data: WithinStateInputs, splits: Sequence[tuple[np.ndarray, n
 
 def _anchor_robustness(scored: dict, y: np.ndarray, mu_a: np.ndarray, mu_d: np.ndarray, r_a: np.ndarray,
                        r_d: np.ndarray, moved: np.ndarray, delta: float, weights: np.ndarray, clusters: np.ndarray,
-                       strata: np.ndarray, outcome_kind: str) -> dict:
+                       strata: np.ndarray, outcome_kind: str, ratio_gate: Mapping[str, Any] | None = None) -> dict:
     """Attach :mod:`oxyformer.explore.robustness` diagnostics to one scored ``(scheme, combo)`` estimate.
 
-    ``cv_tmle``: logistic CV-TMLE for binary outcomes, identity otherwise, with cluster and
-    stratum ``CR1 + t`` inference on the per-mmHg ratio influence; ``loo_stratum``: exact
-    leave-one-stratum-out per delivered mmHg (``None`` with fewer than two weighted strata);
-    ``confounding_bounds``: Cinelli-Hazlett values on the stratum ``CR1`` SE with
-    ``df_eff - 1``, else the cluster SE with ``G_eff - 1`` (plus an approximate E-value on the
-    weighted OOF residual SD for continuous outcomes).
+    ``cv_tmle`` (audit C3): for binary outcomes the bounded weighted-intercept logistic TMLE
+    (:func:`robustness.weighted_intercept_tmle`; ``r_d`` is never evaluated, so it cannot
+    flip sign off support); for continuous outcomes the legacy identity ``r_d`` CV-TMLE,
+    flagged ``diagnostic_only`` beside ``kappa`` / ``uLSIF`` (the weighted-intercept identity
+    TMLE is ``hajek_one_step``). Both use cluster and design-based stratum ``CR1 + t``
+    inference on the per-mmHg ratio influence. ``loo_stratum``: exact leave-one-stratum-out
+    per delivered mmHg (``None`` with fewer than two weighted strata).
+    ``confounding_bounds``: Chernozhukov et al. (2026) DML/Riesz OVB values
+    (:func:`robustness.compute_dml_ovb_bounds`), withheld unless ``ratio_gate`` passed, with
+    ``rv_q1_alpha`` on the floored stratum interval (else the cluster interval) and the
+    between-cluster block for individual-level rows. ``ratio_gate`` and ``inference_tier``
+    are recorded on the estimate.
     """
     w = np.asarray(weights, dtype=np.float64)
     shifts = float(delta) * np.asarray(moved, dtype=np.float64)
@@ -1661,20 +1864,27 @@ def _anchor_robustness(scored: dict, y: np.ndarray, mu_a: np.ndarray, mu_d: np.n
     phi = (mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)
     weighted_strata = np.unique(np.asarray(strata)[w > 0])
     o = scored['one_step']
-    st = o.get('stratum_inference') or {}
-    q = w / w.sum()
-    residual_sd = float(np.sqrt(q @ (y - mu_a) ** 2)) if outcome_kind == 'continuous' else 0.0
+    passed = bool(ratio_gate is not None and ratio_gate['passed'])
+    if outcome_kind == 'binary':
+        targeted = robustness.weighted_intercept_tmle(
+            y, mu_a, mu_d, r_a, delivered_shift=delivered, weights=w, likelihood='logistic', clusters=clusters,
+            states=strata, row_shifts=shifts, r_d=r_d)
+    else:
+        targeted = robustness.cv_tmle_confirmation(
+            y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered, weights=w, likelihood='identity', clusters=clusters,
+            states=strata, row_shifts=shifts)
+    ci = o.get('ci95_stratum_cr1_t_per_mmhg') or o['ci95_cluster_per_mmhg']
     scored.update(
-        cv_tmle=robustness.cv_tmle_confirmation(
-            y, mu_a, mu_d, r_a, r_d, delivered_shift=delivered, weights=w,
-            likelihood='logistic' if outcome_kind == 'binary' else 'identity', clusters=clusters, states=strata,
-            row_shifts=shifts),
+        cv_tmle=targeted,
         loo_stratum=robustness.leave_one_group_out_audit(phi, strata, delivered_shift=delivered, weights=w,
                                                          row_shifts=shifts) if len(weighted_strata) >= 2 else None,
-        confounding_bounds=robustness.bounds_from_inference(
-            o['per_mmhg'], o.get('se_stratum_cr1_per_mmhg'), st.get('df_eff'), o['se_cluster_per_mmhg'],
-            o['inference']['g_eff'], primary_label='stratum_cr1', fallback_label='cluster',
-            outcome_residual_sd=residual_sd if residual_sd > 0 else None, delivered_shift_mmhg=delivered))
+        confounding_bounds=robustness.compute_dml_ovb_bounds(
+            y, mu_a, r_a, r_d, estimate_per_mmhg=o['per_mmhg'], delivered_shift=delivered, weights=w,
+            clusters=clusters, ratio_gate_passed=passed, ci95_per_mmhg=ci,
+            ci_source='stratum_cr1_t' if o.get('ci95_stratum_cr1_t_per_mmhg') else 'cluster',
+            outcome_kind=outcome_kind),
+        ratio_gate=None if ratio_gate is None else dict(ratio_gate),
+        inference_tier=INFERENCE_TIERS[0] if passed else INFERENCE_TIERS[1])
     return scored
 
 
@@ -1683,31 +1893,54 @@ ANCHOR_NULL_LABEL = 'NULL cluster-permuted A within stratum'
 ANCHOR_COMBOS = (
     (ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g'),
     ('A6-Q + B0_gbm_origin (g sensitivity)', 'A6-Q', 'B0_gbm_origin'),
+    ('A6-Q + B0_logit_origin (smooth g sensitivity)', 'A6-Q', 'B0_logit_origin'),
     ('B0_hist_gbm + A7-g (Q sensitivity)', 'B0_hist_gbm', 'A7-g'),
     ('B0_hist_gbm + B0_gbm_origin (classical)', 'B0_hist_gbm', 'B0_gbm_origin'),
 )
+
+
+def _scheme_ratio_gates(r_w: Mapping[str, Mapping[str, np.ndarray]], r_w_d: Mapping[str, Mapping[str, np.ndarray]],
+                        platt: Mapping[str, Mapping[str, list]], schemes: Mapping[str, Any], names: Sequence[str],
+                        a_t: np.ndarray, a_d_t: np.ndarray) -> dict[str, dict[str, dict]]:
+    """Outcome-blind ratio gate per scheme (target law) and g learner, on that scheme's weights."""
+    return {scheme: {name: evaluate_ratio_gate(r_w[scheme][name], r_w_d[scheme][name], a_t, a_d_t,
+                                               weights=np.asarray(w, dtype=np.float64), learner=name,
+                                               platt_slopes=[p['slope'] for p in platt[scheme][name]])
+                     for name in names}
+            for scheme, w in schemes.items()}
 
 
 def run_anchor(
     data: AnchorInputs, *, delta: float, q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     null_learners: tuple[Sequence[QLearner], Sequence[GLearner]] | None = None,
     combos: Sequence[tuple[str, str, str]] = ANCHOR_COMBOS, weight_schemes: Mapping[str, Any] | None = None,
-    n_splits: int = 5, null_seed: int = NULL_SEED, log: Callable[[str], None] | None = None,
+    n_splits: int = 5, null_seed: int = NULL_SEED, n_null_perms: int = 1, log: Callable[[str], None] | None = None,
 ) -> dict:
     """Cross-fit every learner on shared whole-cluster folds; score each (Q, g) under each weight scheme.
 
-    ``weight_schemes`` maps a name to target-row weights (default: ``equal_cluster``
-    and unweighted ``equal_unit``). Q is fitted once (``E[Y | A, X]`` does not depend on
-    the target weights). Each scheme defines its own target law ``P_w(A, X)``, so g is
-    cross-fitted per scheme under that scheme's weights (:func:`fit_weighted_g_cross_fit`;
-    schemes with identical normalised weights share one fit) and every estimate uses its
-    own scheme's ``r_w``. The null permutes cluster exposures within strata (``moved``
-    fixed), reuses the outer folds and scores its first Q with its first g.
+    ``weight_schemes`` maps a name to target-row weights (default: ``equal_cluster``,
+    one unit of mass per exposure unit, i.e. per cluster or per PSU-year with
+    ``exposure_units``, and unweighted ``equal_unit``). Q is fitted once (``E[Y | A, X]``
+    does not depend on the target weights). Each scheme defines its own target law
+    ``P_w(A, X)``, so g is cross-fitted per scheme under that scheme's weights
+    (:func:`fit_weighted_g_cross_fit`; schemes with identical normalised weights share one
+    fit) and every estimate uses its own scheme's ``r_w``.
+
+    Ratio gate (audit C8): per scheme, every g learner is checked by
+    ``within_state.evaluate_ratio_gate`` under that scheme's weights before scoring; the
+    run reports ``ratio_gates[scheme][g]``, ``selected_g_learner[scheme]`` and
+    ``inference_tier[scheme]`` (``'descriptive_plugin_only'`` when no learner passes).
+
+    Nulls: each of ``n_null_perms`` draws permutes cluster exposures within strata with seed
+    ``null_seed + k`` (``moved`` fixed; physical-PSU blocks with ``exposure_units``), reuses
+    the outer folds and scores its first Q with its first g. Draw 0 is reported in full;
+    ``null_distribution[scheme]`` summarises every draw against the primary estimate.
 
     Every estimate carries stratum ``CR1 + t`` inference and the robustness diagnostics of
     :func:`_anchor_robustness` (``cv_tmle``, ``loo_stratum``, ``confounding_bounds``).
     """
     _check(n_splits >= 2, 'at least two outer folds are required')
+    _check(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
     q_routed = route_q_learners(data.outcome_kind, q_learners)
     ws_data = data.to_within_state()
     splits = make_balanced_county_folds(ws_data.counties, ws_data.states, ws_data.a, n_splits)
@@ -1717,8 +1950,10 @@ def run_anchor(
     _check(n_m > 0, 'no movers among targets')
     c_t, y_t, moved_t = ws_data.counties[target], ws_data.y[target], ws_data.moved[target]
     s_t = ws_data.states[target]
+    units = None if data.exposure_units is None else np.asarray(data.exposure_units)
+    units_t = c_t if units is None else units[target]
     schemes = dict(weight_schemes) if weight_schemes is not None else dict(
-        equal_cluster=anchor_weights('equal_cluster', c_t), equal_unit=anchor_weights('equal_unit', c_t))
+        equal_cluster=anchor_weights('equal_cluster', units_t), equal_unit=anchor_weights('equal_unit', c_t))
     _check(bool(schemes), 'at least one weight scheme is required')
     for name, w in schemes.items():
         _check(np.asarray(w).shape == (n_t,), f'weight scheme {name} must give one weight per target')
@@ -1727,6 +1962,9 @@ def run_anchor(
     fits = fit_cross_fitted_within_state(ws_data, splits, delta=delta, q_learners=q_routed, g_learners=[],
                                          all_states=all_strata, log=log)
     r_w, r_w_d, platt = _scheme_g_fits(ws_data, splits, delta, g_learners, schemes, all_strata)
+    a_t, a_d_t = ws_data.a[target], ws_data.shifted(delta)[target]
+    gates = _scheme_ratio_gates(r_w, r_w_d, platt, schemes, [g.name for g in g_learners], a_t, a_d_t)
+    selection = {scheme: select_g_learner(scheme_gates) for scheme, scheme_gates in gates.items()}
     results: dict[str, dict[str, dict]] = {name: {} for name in schemes}
     for label, q, g in combos:
         _check(q in fits.mu_a and g in {x.name for x in g_learners}, f'{label}: unknown learner {q} or {g}')
@@ -1735,32 +1973,56 @@ def run_anchor(
                 score_anchor_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g], fits.fold_ids, c_t,
                                       moved_t, delta, w, states=s_t),
                 y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g], r_w_d[name][g], moved_t, delta, w, c_t, s_t,
-                data.outcome_kind)
+                data.outcome_kind, ratio_gate=gates[name][g])
+            results[name][label]['g_learner'] = g
     null: CrossFitResult | None = None
-    null_r_w = null_r_w_d = null_platt = None
+    null_r_w = null_r_w_d = null_platt = null_gates = null_distribution = None
     if null_learners is not None:
         nq, ng = null_learners
         _check(bool(nq) and bool(ng), 'the null requires a Q and a g learner')
         nq = route_q_learners(data.outcome_kind, nq)
-        a_null, moved_null = permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties,
-                                                            ws_data.states, null_seed)
-        null_data = replace(ws_data, a=a_null, moved=moved_null)
-        null = fit_cross_fitted_within_state(null_data, splits, delta=delta, q_learners=nq, g_learners=[],
-                                             all_states=all_strata, log=log)
-        null_r_w, null_r_w_d, null_platt = _scheme_g_fits(null_data, splits, delta, ng[:1], schemes, all_strata)
         qn, gn = nq[0].name, ng[0].name
-        for name, w in schemes.items():
-            results[name][ANCHOR_NULL_LABEL] = _anchor_robustness(
-                score_anchor_estimate(ANCHOR_NULL_LABEL, y_t, null.mu_a[qn], null.mu_d[qn], null_r_w[name][gn],
-                                      null.fold_ids, c_t, moved_null[target], delta, w, states=s_t),
-                y_t, null.mu_a[qn], null.mu_d[qn], null_r_w[name][gn], null_r_w_d[name][gn], moved_null[target],
-                delta, w, c_t, s_t, data.outcome_kind)
+        draws: dict[str, list[float]] = {name: [] for name in schemes}
+        seeds = []
+        for k in range(int(n_null_perms)):
+            seed_k = int(null_seed) + k
+            a_null, moved_null = permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties,
+                                                                ws_data.states, seed_k, exposure_units=units)
+            null_data = replace(ws_data, a=a_null, moved=moved_null)
+            fit_k = fit_cross_fitted_within_state(null_data, splits, delta=delta, q_learners=nq if k == 0 else nq[:1],
+                                                  g_learners=[], all_states=all_strata, log=log)
+            rw_k, rwd_k, platt_k = _scheme_g_fits(null_data, splits, delta, ng[:1], schemes, all_strata)
+            seeds.append(seed_k)
+            if k == 0:
+                null, null_r_w, null_r_w_d, null_platt = fit_k, rw_k, rwd_k, platt_k
+                null_gates = _scheme_ratio_gates(rw_k, rwd_k, platt_k, schemes, [gn], a_null[target],
+                                                 null_data.shifted(delta)[target])
+            for name, w in schemes.items():
+                score_k = score_anchor_estimate(ANCHOR_NULL_LABEL, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], rw_k[name][gn],
+                                                fit_k.fold_ids, c_t, moved_null[target], delta, w, states=s_t)
+                draws[name].append(score_k['one_step']['per_mmhg'])
+                if k == 0:
+                    results[name][ANCHOR_NULL_LABEL] = _anchor_robustness(
+                        score_k, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], rw_k[name][gn], rwd_k[name][gn],
+                        moved_null[target], delta, w, c_t, s_t, data.outcome_kind, ratio_gate=null_gates[name][gn])
+                    results[name][ANCHOR_NULL_LABEL]['g_learner'] = gn
+        reference = ANCHOR_PRIMARY_LABEL if any(c[0] == ANCHOR_PRIMARY_LABEL for c in combos) else (
+            combos[0][0] if combos else None)
+        null_distribution = {}
+        for name in schemes:
+            observed = results[name][reference]['one_step']['per_mmhg'] if reference is not None else None
+            null_distribution[name] = summarize_null_draws(draws[name], seeds, observed, reference)
+            results[name][ANCHOR_NULL_LABEL]['null_distribution'] = null_distribution[name]
     return dict(LABELS, outcome_kind=data.outcome_kind, delta=float(delta), n_targets=n_t, n_movers=n_m,
-                n_clusters=int(len(np.unique(c_t))), n_strata=len(all_strata),
-                delivered_shift_mmhg=float(delta * n_m / n_t), results=results, folds=fits.folds,
-                platt=platt, null_platt=null_platt, r_a=r_w, r_d=r_w_d, null_r_a=null_r_w, null_r_d=null_r_w_d,
-                fits=fits, null=null,
-                null_seed=int(null_seed) if null is not None else None)
+                n_clusters=int(len(np.unique(c_t))), n_exposure_units=int(len(np.unique(units_t))),
+                n_strata=len(all_strata), delivered_shift_mmhg=float(delta * n_m / n_t), results=results,
+                folds=fits.folds, platt=platt, null_platt=null_platt, r_a=r_w, r_d=r_w_d, null_r_a=null_r_w,
+                null_r_d=null_r_w_d, fits=fits, null=null, null_seed=int(null_seed) if null is not None else None,
+                n_null_perms=int(n_null_perms) if null is not None else None, ratio_gates=gates,
+                null_ratio_gates=null_gates,
+                selected_g_learner={k: v['selected_g_learner'] for k, v in selection.items()},
+                inference_tier={k: v['inference_tier'] for k, v in selection.items()}, g_selection=selection,
+                null_distribution=null_distribution)
 
 
 # ---------------------------------------------------------------------------
@@ -1786,8 +2048,10 @@ def _jsonable(value: Any) -> Any:
 def anchor_payload(anchor: str, outcome: str, outcome_units: str, run: Mapping[str, Any], *,
                    config: Mapping[str, Any] | None = None, audit: Mapping[str, Any] | None = None) -> dict:
     """JSON-safe payload: exploratory labels, census, every estimate and fold record (no row-level arrays)."""
-    keep = ('outcome_kind', 'delta', 'n_targets', 'n_movers', 'n_clusters', 'n_strata', 'delivered_shift_mmhg',
-            'results', 'folds', 'platt', 'null_platt', 'null_seed')
+    keep = ('outcome_kind', 'delta', 'n_targets', 'n_movers', 'n_clusters', 'n_exposure_units', 'n_strata',
+            'delivered_shift_mmhg', 'results', 'folds', 'platt', 'null_platt', 'null_seed', 'n_null_perms',
+            'ratio_gates', 'null_ratio_gates', 'selected_g_learner', 'inference_tier', 'g_selection',
+            'null_distribution')
     payload = dict(LABELS, anchor=anchor, outcome=outcome, outcome_units=outcome_units,
                    primary_label=ANCHOR_PRIMARY_LABEL, null_label=ANCHOR_NULL_LABEL,
                    **{k: run[k] for k in keep if k in run}, config=dict(config or {}), audit=dict(audit or {}))
@@ -1849,6 +2113,20 @@ def render_anchor_markdown(payload: Mapping[str, Any]) -> str:
                              f'{_fmt(v["one_step"], "+.5f")} | '
                              f'{_fmt(v["r2"], ".4f")} | {v["mean_r_a"]:.3f} | {v["max_r_a"]:.1f} | '
                              f'{v["landing_ess"]:.0f} ({v["landing_ess_pct"]:.1f}%) |')
+    gates = payload.get('ratio_gates') or {}
+    if gates:
+        lines += ['', '## Outcome-blind ratio gate (per target law)', '',
+                  '| Weights | g | Pass | min Platt slope | E_q[r_a] | shift balance error | nu2_orth | uLSIF | '
+                  'kappa |',
+                  '|---|---|---|---:|---:|---:|---:|---:|---:|']
+        for scheme, scheme_gates in gates.items():
+            for name, gate in scheme_gates.items():
+                lines.append(f'| `{scheme}` | `{name}` | {gate["passed"]} | {_fmt(gate["min_platt_slope"], ".3f")} | '
+                             f'{gate["weighted_mean_r_a"]:.4f} | {_fmt(gate["shift_balance_error"], ".3f")} | '
+                             f'{gate["nu2_orth"]:+.4f} | {gate["ulsif"]:+.4f} | {_fmt(gate["kappa"], "+.3f")} |')
+        tiers, chosen = payload.get('inference_tier') or {}, payload.get('selected_g_learner') or {}
+        lines += [''] + [f'- `{scheme}`: inference tier `{tiers.get(scheme)}`, selected g `{chosen.get(scheme)}`'
+                         for scheme in gates]
     skipped = [str(f['fold']) for f in payload.get('folds', []) if f.get('skipped')]
     if skipped:
         lines += ['', f'Outer folds without evaluation targets (skipped, no nuisance fitted): {", ".join(skipped)}.']

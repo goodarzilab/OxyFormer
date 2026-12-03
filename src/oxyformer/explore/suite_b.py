@@ -16,7 +16,14 @@ Packages the pieces of the 2026-11-28 Suite B run (owner card
 * the ``configs/approvals.yaml#release_gates`` thresholds scored over repetitions
   under ``retain_no_retry`` (:func:`evaluate_release_gates`): a numerical failure
   stays in the denominator, counts as a non-covering interval and as a null
-  rejection.
+  rejection;
+* the Milestone D interval half-width calibration gate (audit C1,
+  :data:`INTERVAL_CALIBRATION_GATE`): ``mean(t_crit * se) / (z_0.975 * emp_sd)`` must lie in
+  ``[0.90, 1.15]`` and ``max(t_crit) < 20``, which the SE/SD gate alone misses (it ignores
+  ``t_crit``; the certified run had a ``6.15e8`` critical value).
+
+Suite B certifies variance calibration of the interval rule under exchangeability on
+the tested geometry; it is not a generic causal certification.
 """
 from __future__ import annotations
 
@@ -40,6 +47,8 @@ RELEASE_GATES = dict(       # configs/approvals.yaml#release_gates
     min_repetitions_per_scenario=1000, coverage_lower_min=0.925, null_rejection_upper_max=0.075,
     abs_bias_over_sd_target=0.10, abs_bias_over_sd_investigate_above=0.20, mean_se_over_sd_range=(0.90, 1.10),
     numerical_failure_upper_max=0.01)
+# Milestone D audit gate (not in configs/approvals.yaml): interval half-width calibration and t-tail cap.
+INTERVAL_CALIBRATION_GATE = dict(mean_halfwidth_over_z_sd_range=(0.90, 1.15), max_t_crit_below=20.0)
 
 
 def treatment_effect(scenario: str, a_dev: np.ndarray, z_educ: np.ndarray, z_pov: np.ndarray,
@@ -142,17 +151,19 @@ def clopper_pearson_one_sided(k: int, n: int, alpha: float = 0.05) -> tuple[floa
 def suite_b_record(score: Mapping[str, Any], psi_true_per_mmhg: float) -> dict:
     """Repetition record from a ``within_state.score_within_state_estimate`` result (one-step, per mmHg)."""
     o = score['one_step']
-    st_inf = o.get('state_inference') or {}
+    t = o.get('t_crit_state_cr1')
     return dict(status='ok', psi_true=float(psi_true_per_mmhg), est=float(o['per_mmhg']),
                 se=dict(state_cr1_t=o.get('se_state_cr1_per_mmhg'),
-                        state_cr1_state_df_t=o.get('se_state_cr1_state_df_per_mmhg'),
+                        state_cr1_unfloored_t=o.get('se_state_cr1_unfloored_per_mmhg'),
                         state=o.get('se_state_per_mmhg'),
-                        cluster=o['se_cluster_per_mmhg'], sp100=o['se_sp100_per_mmhg']),
-                crit=dict(state_cr1_t=o.get('t_crit_state_cr1'),
-                          state_cr1_state_df_t=st_inf.get('t_crit_state_df')))
+                        cluster=o['se_cluster_per_mmhg'], sp100=o['se_sp100_per_mmhg'],
+                        fixed_dose_sp100=o.get('se_fixed_dose_sp100_per_mmhg')),
+                crit=dict(state_cr1_t=t, state_cr1_unfloored_t=t),
+                df=dict(state_cr1_t=o.get('df_state_cr1')))
 
 
-T_INTERVAL_SE_KEYS = frozenset({'state_cr1_t', 'state_cr1_state_df_t'})
+# ``state_cr1_state_df_t`` is the pre-Milestone-D realized-df key, kept so saved records can be re-scored.
+T_INTERVAL_SE_KEYS = frozenset({'state_cr1_t', 'state_cr1_unfloored_t', 'state_cr1_state_df_t'})
 
 
 def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float, float] | None:
@@ -183,9 +194,12 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     ``(rejected + failures) / n_total``, both bounded by one-sided 95% Clopper-Pearson
     (``rejection_rate`` itself counts usable repetitions only).
     Hard gates: coverage lower bound, null rejection upper bound (``SB1`` only), mean SE over
-    empirical SD and the failure upper bound. ``|bias| / SD`` above 0.10 misses the target;
-    above 0.20 it turns a passing verdict into ``INVESTIGATE``. Fewer than ``min_reps``
-    repetitions give ``INSUFFICIENT_REPS``.
+    empirical SD, the failure upper bound and the interval calibration gate
+    (``interval_calibration``: ``mean(crit * se) / (Z95 * emp_sd)`` in ``[0.90, 1.15]`` and
+    ``max(crit) < 20`` over usable repetitions, :data:`INTERVAL_CALIBRATION_GATE`), which
+    fails on any tail explosion of the critical value that SE/SD cannot see.
+    ``|bias| / SD`` above 0.10 misses the target; above 0.20 it turns a passing verdict into
+    ``INVESTIGATE``. Fewer than ``min_reps`` repetitions give ``INSUFFICIENT_REPS``.
     """
     require(scenario in SUITE_B_SCENARIOS, f'unknown Suite B scenario {scenario!r}')
     n_total = len(records)
@@ -202,6 +216,10 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     sd_ok = np.isfinite(emp_sd) and emp_sd > 0
     bias_sd = float(abs(est.mean() - psi) / emp_sd) if sd_ok else float('nan')
     se_sd = float(np.mean([u[1] for u in usable]) / emp_sd) if sd_ok else float('nan')
+    crits = np.asarray([u[2] for u in usable])
+    halfwidth = float(np.mean([u[1] * u[2] for u in usable]) / (Z95 * emp_sd)) if sd_ok else float('nan')
+    max_crit = float(crits.max()) if n_ok else float('nan')
+    ic = INTERVAL_CALIBRATION_GATE
     cov_lb, _ = clopper_pearson_one_sided(covered, n_total)
     _, rej_ub = clopper_pearson_one_sided(rejected + n_fail, n_total)
     _, fail_ub = clopper_pearson_one_sided(n_fail, n_total)
@@ -210,7 +228,10 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     gates = dict(coverage=cov_lb >= g['coverage_lower_min'],
                  null_rejection=(rej_ub <= g['null_rejection_upper_max']) if is_null else None,
                  se_over_sd=bool(g['mean_se_over_sd_range'][0] <= se_sd <= g['mean_se_over_sd_range'][1]),
-                 numerical_failure=fail_ub <= g['numerical_failure_upper_max'])
+                 numerical_failure=fail_ub <= g['numerical_failure_upper_max'],
+                 interval_calibration=bool(ic['mean_halfwidth_over_z_sd_range'][0] <= halfwidth
+                                           <= ic['mean_halfwidth_over_z_sd_range'][1]
+                                           and max_crit < ic['max_t_crit_below']))
     bias_status = ('undefined' if not np.isfinite(bias_sd) else 'on_target' if bias_sd <= g['abs_bias_over_sd_target']
                    else 'above_target' if bias_sd <= g['abs_bias_over_sd_investigate_above'] else 'investigate')
     if n_total < min_reps:
@@ -222,19 +243,24 @@ def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: st
     return dict(note=EXPLORATORY_NOTE, scenario=scenario, se_key=se_key, n_total=n_total, n_ok=n_ok,
                 n_numerical_failure=n_fail, psi_true=psi, mean_est=float(est.mean()) if n_ok else float('nan'),
                 emp_sd=emp_sd, abs_bias_over_sd=bias_sd, bias_status=bias_status, mean_se_over_sd=se_sd,
+                mean_halfwidth_over_z_sd=halfwidth, max_t_crit=max_crit,
+                p95_t_crit=float(np.percentile(crits, 95)) if n_ok else float('nan'),
                 coverage=covered / n_total, coverage_lb95=cov_lb, rejection_rate=rejected / n_total,
                 null_rejection_ub95=rej_ub if is_null else None, numerical_failure_ub95=fail_ub, gates=gates,
-                verdict=verdict, thresholds=dict(g))
+                verdict=verdict, thresholds=dict(g, interval_calibration=dict(ic)))
 
 
 def format_release_gate_markdown(evaluations: Sequence[Mapping[str, Any]]) -> str:
     """Scoreboard of :func:`evaluate_release_gates` results."""
     lines = ['# Suite B release-gate scoreboard', '', f'**{EXPLORATORY_NOTE}**', '',
-             '| Scenario | SE | n ok / total | psi_0 | abs(bias)/SD | SE/SD | Cov95 (LB95) | Rej (UB95) | Verdict |',
-             '|---|---|---|---:|---:|---:|---|---|---|']
+             '| Scenario | SE | n ok / total | psi_0 | abs(bias)/SD | SE/SD | t*SE/(z*SD) | max t | Cov95 (LB95) | '
+             'Rej (UB95) | Verdict |',
+             '|---|---|---|---:|---:|---:|---:|---:|---|---|---|']
     for e in evaluations:
         rej = 'n/a' if e['null_rejection_ub95'] is None else f"{e['null_rejection_ub95']:.4f}"
         lines.append(f"| `{e['scenario']}` | `{e['se_key']}` | {e['n_ok']} / {e['n_total']} | {e['psi_true']:+.5f} | "
-                     f"{e['abs_bias_over_sd']:.3f} | {e['mean_se_over_sd']:.3f} | {e['coverage']:.3f} "
+                     f"{e['abs_bias_over_sd']:.3f} | {e['mean_se_over_sd']:.3f} | "
+                     f"{e['mean_halfwidth_over_z_sd']:.3f} | "
+                     f"{e['max_t_crit']:.3g} | {e['coverage']:.3f} "
                      f"({e['coverage_lb95']:.4f}) | {e['rejection_rate']:.3f} ({rej}) | `{e['verdict']}` |")
     return '\n'.join(lines) + '\n'
