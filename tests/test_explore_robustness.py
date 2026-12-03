@@ -905,3 +905,16 @@ def test_flat_weighted_intercept_fluctuation_withholds_inference_when_a_ratio_ro
                                      weights=[1, 1, 0], likelihood='logistic', clusters=['a', 'b', 'c'])
     assert legacy['status'] == 'flat' and legacy['inference_withheld_reason'] == 'flat_fluctuation_discontinuous'
     assert legacy['se_cluster_per_mmhg'] is None and legacy['ci95_cluster_per_mmhg'] is None
+
+
+
+def test_dml_bounds_require_a_genuine_boolean_gate_verdict():
+    """astra: bool('False') is True, so a string verdict silently passed the gate."""
+    v = nuisances(seed=51)
+    for bad in ('False', 'True', 0, 1, None):
+        with pytest.raises(TypeError, match='ratio_gate_passed must be a bool'):
+            rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_d'], estimate_per_mmhg=0.1,
+                                      delivered_shift=1.0, ratio_gate_passed=bad)
+    ok = rb.compute_dml_ovb_bounds(v['y'], v['mu_a'], v['r_a'], v['r_d'], estimate_per_mmhg=0.1, delivered_shift=1.0,
+                                   ratio_gate_passed=np.bool_(True))
+    assert ok['ratio_gate_passed'] is True

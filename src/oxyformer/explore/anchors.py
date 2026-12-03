@@ -549,8 +549,9 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
 
     Clusters are persistent physical PSUs (audit C2): ``HV024:UBIGEO:HV001``, the
     rotating-panel key of ``endes.py`` ``panel_cluster_id``. Pooling several years requires
-    ``UBIGEO`` in every RECH0 module (``ValueError`` otherwise); a single year without it falls
-    back to ``HV024:HV001`` (``audit['panel_key']`` records which). A site sampled in 2023
+    ``UBIGEO`` in every RECH0 module (``ValueError`` otherwise, also for missing codes); a single
+    year without it, or with an entirely missing / blank ``UBIGEO`` column, falls back to
+    ``HV024:HV001`` (``audit['panel_key']`` records which). A site sampled in 2023
     and 2024 is one cluster, so it can never be split across outer folds, inner calibration
     folds, comparator counts, cluster SEs or the permutation null. Each year keeps its own
     rows and its own altitude in ``exposure_units`` (``YEAR:PSU``).
@@ -567,8 +568,16 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
                f'peru_endes {year}: RECH0, RECH23 and RECH6 required')
     # One key for every year, so a panel site can never get two spellings. Pooled years need UBIGEO in every
     # RECH0: without it two distinct sites sharing an HV001 number across years would collapse into one PSU.
-    lacking = sorted(int(year) for year in modules_by_year
-                     if spec.municipality_field not in _clean_columns(modules_by_year[year]['RECH0'].head(0)).columns)
+    def carries_ubigeo(year: Any) -> bool:
+        r0 = _clean_columns(modules_by_year[year]['RECH0'])
+        if spec.municipality_field not in r0.columns:
+            return False
+        if len(modules_by_year) > 1:               # pooled years: present is enough; missing codes then raise
+            return True
+        codes = r0[spec.municipality_field].astype('string').str.strip()
+        return bool((codes.notna() & (codes != '')).any())    # single year: an all-blank UBIGEO is absent
+
+    lacking = sorted(int(year) for year in modules_by_year if not carries_ubigeo(year))
     _check(len(modules_by_year) == 1 or not lacking,
            f'peru_endes: pooling survey years needs {spec.municipality_field} in every RECH0 module for the '
            f'persistent HV024 + UBIGEO + HV001 PSU key; missing in {lacking}')
@@ -1661,7 +1670,8 @@ def fit_weighted_platt_calibrated_origin(
 ) -> tuple[np.ndarray, ...]:
     """Target-weighted density ratio ``r_w = dP_w(A_d, X) / dP_w(A, X)`` at eval rows by origin classification.
 
-    ``weights`` are the training targets' target-law weights (any positive scale). Uniform
+    ``weights`` are the training targets' target-law weights (any positive scale, up to the
+    float64 maximum: they are divided by their maximum before any mean is taken). Uniform
     weights reuse ``within_state.fit_platt_calibrated_origin`` unchanged. Otherwise each
     original row's factual (label 0) and shifted (label 1) pair carries its weight:
 
@@ -1698,11 +1708,12 @@ def fit_weighted_platt_calibrated_origin(
     clusters, w = np.asarray(clusters), np.asarray(weights, dtype=np.float64)
     _check(len(F0) == len(F1) == len(clusters) == len(w) and F0.shape[1] == F1.shape[1] == F_eval.shape[1],
            'origin-classifier inputs are misaligned')
-    _check(bool(np.isfinite(w).all() and (w >= 0).all() and w.sum() > 0), 'g weights must be finite, >= 0, not all 0')
+    _check(bool(np.isfinite(w).all() and (w >= 0).all() and (w > 0).any()), 'g weights must be finite, >= 0, not all 0')
     pos = w > 0
-    F0, F1, clusters, w = F0[pos], F1[pos], clusters[pos], w[pos]
+    F0, F1, clusters, raw = F0[pos], F1[pos], clusters[pos], w[pos]
     ids_pos = np.asarray(ids)[pos] if ids is not None else None
-    w = w / w.mean()
+    unit = raw / float(raw.max())                  # in (0, 1]: scaling by the max first never overflows
+    w = unit / unit.mean()
     if np.allclose(w, 1.0, rtol=0.0, atol=1e-12):
         *ratios, diag = fit_platt_calibrated_origin(F0, F1, F_eval, clusters, make_classifier, seed=seed,
                                                     ids=ids_pos, cap=cap, salt=salt, inner_splits=inner_splits,
@@ -1712,20 +1723,23 @@ def fit_weighted_platt_calibrated_origin(
     sampling = None
     if cap is not None and len(F0) > cap:           # outcome-blind PPS cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
-        keep, pi, design = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}',
+        # The exact design reads the caller's raw weights, never a float64 rescaling of them.
+        keep, pi, design = weighted_deterministic_subsample_idx(ids_pos, raw, cap=cap, salt=f'{salt}-{seed}',
                                                                 groups=clusters, min_groups=inner_splits,
                                                                 with_design=True)
-        w = np.where(pi > 0, w / np.where(pi > 0, pi, 1.0), 0.0)
+        w = np.where(pi > 0, unit / np.where(pi > 0, pi, 1.0), 0.0)     # residual design weights, up to scale
         sampling = dict(cap_sampling='weighted_pps_systematic', n_candidates=int(len(F0)),
                         n_saturated=int((pi[keep] >= 1.0).sum()), cap_design=design['cap_design'],
                         n_clusters_kept=int(len(np.unique(clusters[keep]))))
-        if np.allclose(w[keep] / w[keep].mean(), 1.0, rtol=0.0, atol=1e-9):
+        drawn = w[keep] / float(w[keep].max())
+        if np.allclose(drawn / drawn.mean(), 1.0, rtol=0.0, atol=1e-9):
             *ratios, diag = fit_platt_calibrated_origin(
                 F0[keep], F1[keep], F_eval, clusters[keep], make_classifier, seed=seed, ids=ids_pos[keep],
                 cap=None, salt=salt, inner_splits=inner_splits, score=score, eval_mode=eval_mode,
                 F_eval_shifted=F_eval_shifted)
             return (*ratios, dict(diag, weighting='weighted_pps_cap_uniform', **sampling))
-    F0, F1, clusters, w = F0[keep], F1[keep], clusters[keep], w[keep] / w[keep].mean()
+    kept = w[keep] / float(w[keep].max())
+    F0, F1, clusters, w = F0[keep], F1[keep], clusters[keep], kept / kept.mean()
     _check(len(np.unique(clusters)) >= inner_splits, 'fewer clusters than inner folds')
     first = make_classifier(seed)                  # also the first inner model (seed + 0)
     weighted = _accepts_sample_weight(first)
@@ -1834,7 +1848,7 @@ def _hash(salt: str, key: Any) -> str:
 
 
 class _LazyUniform:
-    """A uniform ``u`` in ``[0, 1)`` read lazily as the bit stream ``SHA256(salt:systematic-start:c)``, c = 0, 1, ...
+    """A uniform ``u`` in ``[0, 1)`` read lazily as the bit stream ``SHA256(salt:start:c)``, c = 0, 1, ...
 
     Only as many 256-bit chunks are read as a comparison needs: ``u`` is known to lie in the dyadic
     interval ``[U / 2^B, (U + 1) / 2^B)``, and :meth:`below` extends ``B`` only while the target lies
@@ -1847,7 +1861,7 @@ class _LazyUniform:
         self._extend()
 
     def _extend(self) -> None:
-        digest = sha256(f'{self._salt}:systematic-start:{self._bits // 256}'.encode()).digest()
+        digest = sha256(f'{self._salt}:start:{self._bits // 256}'.encode()).digest()     # the 'start:' domain
         self._value = (self._value << 256) | int.from_bytes(digest, 'big')
         self._bits += 256
 
@@ -1921,7 +1935,10 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     distinct row, the draw is reproducible, and under a uniform bit stream every row's inclusion
     probability is exactly its ``pi`` (exact Horvitz-Thompson weights ``w_i / pi_i``). ``pi``
     depends only on the weights and clusters (ties use unsalted label hashes), never on the salt,
-    and every positive-weight row has ``pi_i > 0`` (its float64 view is returned).
+    and every positive-weight row has ``pi_i > 0``; its float64 view is returned, and a positive
+    probability below the smallest subnormal (e.g. weights ``[1e-300, 1e300]``) raises
+    ``ValueError`` rather than returning 0.0. Row ordering, cluster ordering and the start use
+    separate hash domains (``row:``, ``group:``, ``start:``), so no row id can collide with the start.
 
     Without ``groups``: ``pi_i = min(1, c w_i)`` with ``sum pi = cap``, frame ordered by row hash.
 
@@ -1950,7 +1967,7 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     positive = w > 0
     _check(int(positive.sum()) >= cap, 'fewer positive-weight rows than the cap')
     W = _dyadic_integers(w)
-    row_hash = np.asarray([_hash(salt, oid) for oid in ids.tolist()])
+    row_hash = np.asarray([_hash(salt, f'row:{oid}') for oid in ids.tolist()])
     rows = np.flatnonzero(positive)
     k, design, n_stratum1 = 0, 'pps', 0
     if groups is None:
@@ -2017,6 +2034,8 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     if k:
         _check(len(np.unique(labels[keep])) >= k, 'PPS cluster floor failed: fewer than min_groups clusters kept')
     pi = np.asarray([p / D for p in P], dtype=np.float64)
+    _check(bool((pi[positive] > 0).all()),
+           'PPS inclusion probability underflows float64 to 0.0 for a positive-weight row')
     if not with_design:
         return keep, pi
     return keep, pi, dict(cap_design=design, min_groups_enforced=k, n_stratum1_clusters=n_stratum1)
@@ -2061,10 +2080,10 @@ def fit_weighted_g_cross_fit(
         F_ev_d = encode_features_onehot(a_d[ev_t], X_ev_t, data.states[ev_t], stats, all_states)
         moved_ev = data.moved[ev_t]
         w_fold = w_t[t_pos[tr_t]]
-        _check(w_fold.sum() > 0, f'fold {fold}: training targets carry no weight')
+        _check(bool((w_fold > 0).any()), f'fold {fold}: training targets carry no weight')
         for g in g_learners:
             ratio, ratio_d, diag = fit_weighted_platt_calibrated_origin(
-                F0, F1, F_ev, data.counties[tr_t], w_fold / w_fold.mean(), g.factory,
+                F0, F1, F_ev, data.counties[tr_t], w_fold, g.factory,      # raw weights: exact PPS design
                 seed=g.seed + 10 * fold, ids=data.ids[tr_t], cap=g.original_cap, salt=g.salt,
                 inner_splits=g.inner_splits, score=g.score, eval_mode=g.eval_mode, F_eval_shifted=F_ev_d)
             _check(bool(np.isfinite(ratio).all() and (ratio > 0).all() and np.isfinite(ratio_d).all()
@@ -2077,18 +2096,32 @@ def fit_weighted_g_cross_fit(
     return (ratios, ratios_d, platt) if return_r_d else (ratios, platt)
 
 
+def _target_law_key(w: np.ndarray) -> tuple[int, ...]:
+    """Exact canonical form of a weight vector's target law: its dyadic integers divided by their gcd.
+
+    Two vectors get the same key iff they are exactly proportional (``w`` and ``2 w`` or ``3 w``
+    when the product is exact), with no rounding or float64 division: ``[1, 1, 1, 1]`` and
+    ``[1 + 1e-13, 1, 1, 1]`` (or a ``2**-44`` perturbation) are different target laws.
+    """
+    W = _dyadic_integers(w)
+    g = 0
+    for x in W:
+        g = math.gcd(g, x)
+    return tuple(x // g for x in W) if g else tuple(W)
+
+
 def _scheme_g_fits(data: WithinStateInputs, splits: Sequence[tuple[np.ndarray, np.ndarray]], delta: float,
                    g_learners: Sequence[GLearner], schemes: Mapping[str, Any],
                    all_states: Sequence[Any]) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
-    """One weighted g cross-fit per distinct normalised target-weight vector, keyed back to every scheme.
+    """One weighted g cross-fit per distinct target law (exactly proportional weights), keyed back to every scheme.
 
     Returns ``(r_a, r_d, platt)`` keyed by scheme.
     """
-    cache: dict[bytes, tuple[dict, dict, dict]] = {}
+    cache: dict[tuple[int, ...], tuple[dict, dict, dict]] = {}
     ratios, ratios_d, platt = {}, {}, {}
     for name, w in schemes.items():
         w = np.asarray(w, dtype=np.float64)
-        key = np.round(w / w.mean(), 12).tobytes()
+        key = _target_law_key(w)
         if key not in cache:
             cache[key] = fit_weighted_g_cross_fit(data, splits, delta=delta, g_learners=g_learners,
                                                   target_weights=w, all_states=all_states, return_r_d=True)
@@ -2199,6 +2232,9 @@ def run_anchor(
     """
     _check(n_splits >= 2, 'at least two outer folds are required')
     _check(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
+    labels = [label for label, _, _ in combos]
+    _check(len(set(labels)) == len(labels), f'duplicate combination labels {labels}')
+    _check(ANCHOR_NULL_LABEL not in labels, f'a combination may not be labelled {ANCHOR_NULL_LABEL!r}')
     q_routed = route_q_learners(data.outcome_kind, q_learners)
     ws_data = data.to_within_state()
     splits = make_balanced_county_folds(ws_data.counties, ws_data.states, ws_data.a, n_splits)
@@ -2224,7 +2260,9 @@ def run_anchor(
     gates = _scheme_ratio_gates(r_w, r_w_d, platt, schemes, [g.name for g in g_learners], a_t, a_d_t)
     selection = {scheme: select_g_learner(scheme_gates) for scheme, scheme_gates in gates.items()}
     results: dict[str, dict[str, dict]] = {name: {} for name in schemes}
+    unpermuted: dict[tuple[str, str], str] = {}                    # (Q, g) -> label of its unpermuted estimate
     for label, q, g in combos:
+        unpermuted.setdefault((q, g), label)
         _check(q in fits.mu_a and g in {x.name for x in g_learners}, f'{label}: unknown learner {q} or {g}')
         for name, w in schemes.items():
             results[name][label] = _anchor_robustness(
@@ -2233,6 +2271,9 @@ def run_anchor(
                 y_t, fits.mu_a[q], fits.mu_d[q], r_w[name][g], r_w_d[name][g], moved_t, delta, w, c_t, s_t,
                 data.outcome_kind, ratio_gate=gates[name][g])
             results[name][label]['g_learner'] = g
+    # Unpermuted estimates, snapshotted before any null draw is written into ``results``.
+    unpermuted_value = {name: {label: results[name][label]['one_step']['per_mmhg'] for label in results[name]}
+                        for name in schemes}
     null: CrossFitResult | None = None
     null_r_w = null_r_w_d = null_platt = null_gates = null_distribution = None
     if null_learners is not None:
@@ -2267,12 +2308,12 @@ def run_anchor(
         reference = ANCHOR_PRIMARY_LABEL if any(c[0] == ANCHOR_PRIMARY_LABEL for c in combos) else (
             combos[0][0] if combos else None)
         q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}   # caller's objects
-        same = next((label for label, q, g in combos
-                     if q_of.get(q) == null_learners[0][0] and g_of.get(g) == ng[0]), None)
+        same = next((unpermuted[key] for key in unpermuted
+                     if q_of.get(key[0]) == null_learners[0][0] and g_of.get(key[1]) == ng[0]), None)
         null_observed: dict[str, float] = {}
         if same is not None:                      # identical estimator objects: their unpermuted value is known
             source = f'combo:{same}'
-            null_observed = {name: results[name][same]['one_step']['per_mmhg'] for name in schemes}
+            null_observed = {name: unpermuted_value[name][same] for name in schemes}
         else:                                     # the null estimator itself on the unpermuted data
             source = 'null_learners_on_unpermuted_data'
             fit_0 = fit_cross_fitted_within_state(ws_data, splits, delta=delta, q_learners=nq[:1], g_learners=[],

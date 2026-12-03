@@ -400,3 +400,13 @@ def test_weighted_intercept_is_invariant_to_rescaling_the_regression_weights():
         assert_allclose(g.scores, newton.scores, rtol=1e-7, atol=1e-12)
         w = fit_weighted_intercept(args[0], args[1], args[2], args[3], [scale, scale])   # and the target weights
         assert w.epsilon == pytest.approx(newton.epsilon, abs=1e-12)
+
+
+
+def test_weighted_intercept_upper_clip_stays_below_one_for_tiny_clip():
+    """astra: with clip = 1e-17, 1 - clip == 1.0 in float64 and logit(1) = inf broke the solve."""
+    assert 1.0 - 1e-17 == 1.0
+    f = fit_weighted_intercept([1, 1], [0.5, 0.5], [1, 1], [0, 1], [1, 1], clip=1e-17)
+    assert np.isfinite(f.epsilon) and np.isfinite(f.value) and f.status.startswith("converged")
+    assert max(f.mu_a) < 1.0 and f.mu_a[0] == pytest.approx(0.5, abs=1e-9)        # 0.5(0 - p) + 0.5(1 - p) = 0
+    assert f.value == pytest.approx(-0.5, abs=1e-9)

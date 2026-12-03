@@ -2264,21 +2264,31 @@ def test_exact_cumulative_sums_never_draw_a_row_twice():
         w[rng.integers(0, n)] = 0.25 + 2.0 ** -54
         cap = int(rng.integers(1, n))
         ids = [f'r{i}' for i in range(n)]
-        assert all(v > 0 for v in an._pps_inclusion_exact(w, cap))        # exact; the float64 view may underflow
+        exact = an._pps_inclusion_exact(w, cap)
+        assert all(v > 0 for v in exact)
+        if any(float(v) == 0.0 for v in exact):           # below the smallest subnormal: refused, never 0.0
+            with pytest.raises(ValueError, match='underflows float64'):
+                an.weighted_deterministic_subsample_idx(ids, w, cap, f'x{trial}')
+            continue
         for s in range(10):
             keep, pi = an.weighted_deterministic_subsample_idx(ids, w, cap, f'x{trial}-{s}')
-            assert len(keep) == len(set(keep.tolist())) == cap and (pi[keep] > 0).all() and (pi >= 0).all()
+            assert len(keep) == len(set(keep.tolist())) == cap and (pi > 0).all()
         groups = [f'g{i % 4}' for i in range(n)]
         if cap >= 3:
-            keep, _ = an.weighted_deterministic_subsample_idx(ids, w, cap, f'y{trial}', groups=groups, min_groups=3)
-            assert len(keep) == cap and len({groups[i] for i in keep}) >= 3
+            try:
+                keep, _ = an.weighted_deterministic_subsample_idx(ids, w, cap, f'y{trial}', groups=groups,
+                                                                  min_groups=3)
+            except ValueError as exc:                     # a floor-design probability below the subnormal range
+                assert 'underflows float64' in str(exc)
+            else:
+                assert len(keep) == cap and len({groups[i] for i in keep}) >= 3
 
 
 def test_lazy_sha256_start_is_read_exactly_as_far_as_a_comparison_needs():
     """astra: the start was a 52-bit quantised hash; it is now an exact lazy bit stream compared without rounding."""
     from fractions import Fraction
     from hashlib import sha256
-    chunk = [int.from_bytes(sha256(f's:systematic-start:{c}'.encode()).digest(), 'big') for c in range(3)]
+    chunk = [int.from_bytes(sha256(f's:start:{c}'.encode()).digest(), 'big') for c in range(3)]
     u = an._LazyUniform('s')
     assert u.below(1, 1) and not u.below(0, 1) and u._bits == 256
     t = Fraction(chunk[0], 2 ** 256)                       # the lower end of the first dyadic interval: u >= t
@@ -2312,3 +2322,113 @@ def test_run_anchor_null_compares_with_the_same_estimator_on_unpermuted_data():
             an.ANCHOR_PRIMARY_LABEL)
         assert nr['p_two_sided'] == pytest.approx((1 + (abs(nr['draws'][0]) >= abs(nr['null_observed_per_mmhg'])))
                                                   / 2)
+
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 2 regressions (terra, astra, kimi-k3)
+# ---------------------------------------------------------------------------
+
+def test_weighted_origin_fit_scales_huge_weights_by_their_maximum_first():
+    """terra: w = 1e308 overflowed w.mean() to inf, so w / w.mean() became 0 and left the uniform path."""
+    rng = np.random.default_rng(3)
+    clusters = np.asarray([f'k{c:02d}' for c in rng.integers(0, 15, 300)])
+    F0 = rng.normal(size=(300, 2))
+    F1, F_ev = F0 + np.asarray([0.5, 0.0]), rng.normal(size=(40, 2))
+    big, ones = np.full(len(F0), 1e308), np.ones(len(F0))
+    with np.errstate(over='ignore'):
+        assert not np.isfinite(np.mean(big))                                   # what w / w.mean() divided by
+    r_big, d_big = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, big, lambda s: LogisticRegression(),
+                                                           seed=3)
+    r_one, d_one = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, ones, lambda s: LogisticRegression(),
+                                                           seed=3)
+    assert d_big['weighting'] == d_one['weighting'] == 'uniform'
+    np.testing.assert_array_equal(r_big, r_one)
+
+
+def test_capped_weighted_origin_fit_draws_its_pps_design_from_the_raw_weights(monkeypatch):
+    """astra: the exact PPS design was decided on w / w.mean(), a float64 rescaling of the target weights."""
+    rng = np.random.default_rng(2)
+    n = 400
+    F0 = rng.normal(size=(n, 2))
+    clusters = np.repeat(np.arange(20), 20)
+    ids = np.asarray([f'i{i}' for i in range(n)])
+    raw = rng.uniform(0.2, 3.0, n) * 7.3
+    raw[5] = 0.0
+    seen = []
+    original = an.weighted_deterministic_subsample_idx
+
+    def spy(ids_arg, weights, *args, **kwargs):
+        seen.append(np.asarray(weights, dtype=np.float64).copy())
+        return original(ids_arg, weights, *args, **kwargs)
+    monkeypatch.setattr(an, 'weighted_deterministic_subsample_idx', spy)
+    _, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:10], clusters, raw,
+                                                      lambda s: LogisticRegression(), seed=1, ids=ids, cap=150)
+    assert len(seen) == 1 and seen[0].tobytes() == raw[raw > 0].tobytes()          # bit-for-bit the caller's weights
+    _, diag_scaled = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:10], clusters, raw * 2.0 ** 20,
+                                                             lambda s: LogisticRegression(), seed=1, ids=ids, cap=150)
+    assert diag_scaled['cap_design'] == diag['cap_design'] and diag_scaled['slope'] == diag['slope']
+
+
+def test_pps_refuses_a_probability_that_underflows_float64():
+    """terra / kimi-k3: weights [1e-300, 1e300] give pi_0 ~ 1e-600, which would be returned as 0.0."""
+    from fractions import Fraction
+    assert 0 < an._pps_inclusion_exact([1e-300, 1e300], 1)[0] < Fraction(5e-324)
+    with pytest.raises(ValueError, match='underflows float64 to 0.0'):
+        an.weighted_deterministic_subsample_idx(['a', 'b'], [1e-300, 1e300], 1, 's')
+
+
+def test_pps_hash_domains_keep_a_row_id_from_colliding_with_the_start():
+    """astra: row id 'systematic-start:0' hashed to the start chunk, so P(row 0 drawn) was 0.4375, not 0.25."""
+    for rid in ('systematic-start:0', 'start:0'):
+        hits = sum(0 in an.weighted_deterministic_subsample_idx([rid, 'other'], [1.0, 3.0], 1, f'salt{s}')[0]
+                   for s in range(4000))
+        assert abs(hits / 4000 - 0.25) < 0.03, (rid, hits)
+
+
+def test_scheme_g_fit_cache_is_keyed_on_the_exact_target_law(monkeypatch):
+    """kimi-k3 / astra: the 12-decimal rounded key shared one g fit between different target laws."""
+    calls = []
+
+    def fake(data, splits, *, target_weights, **kwargs):
+        calls.append(np.asarray(target_weights).copy())
+        return {'g': np.ones(4)}, {'g': np.ones(4)}, {'g': []}
+    monkeypatch.setattr(an, 'fit_weighted_g_cross_fit', fake)
+    w1 = np.array([1.0, 1.0, 1.0, 1.0])
+    schemes = dict(base=w1, tiny=np.array([1 + 1e-13, 1.0, 1.0, 1.0]), ulp44=np.array([1 + 2 ** -44, 1.0, 1.0, 1.0]),
+                   doubled=2 * w1, tripled=3 * w1, fifth=np.full(4, 0.2))
+    assert np.round(schemes['tiny'] / schemes['tiny'].mean(), 12).tobytes() == np.round(w1 / w1.mean(), 12).tobytes()
+    r_a, _, _ = an._scheme_g_fits(None, [], 2.0, [], schemes, [])
+    assert len(calls) == 3                                                      # base (x1, x2, x3, x0.2), tiny, ulp44
+    assert r_a['base'] is r_a['doubled'] is r_a['tripled'] is r_a['fifth']
+    assert r_a['tiny'] is not r_a['base'] and r_a['ulp44'] is not r_a['base'] and r_a['tiny'] is not r_a['ulp44']
+    assert an._target_law_key(np.array([0.2, 0.4])) == an._target_law_key(np.array([1.0, 2.0])) == (1, 2)
+
+
+def test_single_year_peru_all_missing_ubigeo_is_treated_as_absent():
+    """astra: an entirely NaN / blank UBIGEO in a one-year call raised 'missing UBIGEO' instead of falling back."""
+    for blank in (np.nan, '', '  '):
+        modules = peru_modules(2023)
+        modules['RECH0']['UBIGEO'] = blank
+        frame = an.load_peru_endes_frame({2023: modules})
+        assert frame.audit['panel_key'] == 'HV024+HV001' and list(frame.clusters) == ['01:10', '01:10', '02:20',
+                                                                                     '02:30']
+    partly = peru_modules(2023)
+    partly['RECH0'].loc[0, 'UBIGEO'] = np.nan
+    with pytest.raises(ValueError, match='missing UBIGEO'):                     # some codes present: all must be
+        an.load_peru_endes_frame({2023: partly})
+    pooled = {year: peru_modules(year) for year in (2023, 2024)}
+    for m in pooled.values():
+        m['RECH0']['UBIGEO'] = np.nan
+    with pytest.raises(ValueError, match='missing UBIGEO'):                     # pooled years still require codes
+        an.load_peru_endes_frame(pooled)
+
+
+def test_run_anchor_rejects_colliding_combination_labels():
+    """astra: a duplicate label or one equal to ANCHOR_NULL_LABEL could alias the unpermuted comparator."""
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    for combos in ([('x', 'A6-Q', 'A7-g'), ('x', 'A6-Q', 'A7-g')], [(an.ANCHOR_NULL_LABEL, 'A6-Q', 'A7-g')]):
+        with pytest.raises(ValueError, match='label'):
+            an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))

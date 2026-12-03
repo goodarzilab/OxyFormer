@@ -1187,3 +1187,92 @@ def test_permutation_null_compares_draws_with_the_same_estimator_on_unpermuted_d
                                combos=[(ws.PRIMARY_LABEL, 'Q0', 'A7-g')], null_learners=([q0], [g]), n_null_perms=2)
     assert same['null_distribution']['observed_label'] == f'combo:{ws.PRIMARY_LABEL}'
     assert same['null_distribution']['null_observed_per_mmhg'] == same['null_distribution']['observed_per_mmhg']
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 2 regressions (astra)
+# ---------------------------------------------------------------------------
+
+def test_permuted_draws_use_the_observed_delivered_shift_arithmetic():
+    """astra: delta * mean(moved) = 0.30000000000000004 but delta * 1 / 5 = 0.3, so identical draws scored 1/21."""
+    rng = np.random.default_rng(4)
+    states = np.repeat(['01', '02', '03', '04'], 12)
+    counties = np.asarray([f'{s}{i // 2:03d}' for s, i in zip(states, np.tile(np.arange(12), 4))])
+    a = np.repeat([1.0, 3.0, 5.0, 7.0], 12)            # constant within state: the within-state permutation is exact
+    X = rng.normal(size=(48, 2))
+    y = X[:, 0] + rng.normal(0.0, 1.0, 48)
+    folds = ws.balanced_county_fold_ids(counties, states, a, 5)
+    target = np.zeros(48, dtype=bool)
+    for f in range(5):
+        target[np.flatnonzero(folds == f)[0]] = True       # one target per outer fold: 5 targets
+    moved = np.zeros(48, dtype=bool)
+    moved[np.flatnonzero(target)[0]] = True               # 1 mover
+    data = ws.WithinStateInputs(ids=np.asarray([f'r{i}' for i in range(48)], dtype=object), a=a, y=y, X=X,
+                                counties=counties, states=states, target=target, moved=moved)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    out = ws.run_within_state(data, delta=1.5, county_locs={}, q_learners=[q], g_learners=[g],
+                              combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]), n_null_perms=20)
+    assert 1.5 * np.asarray([True, False, False, False, False]).mean() != 0.3        # the old divisor
+    assert out['delivered_shift'] == 0.3 and out['null_delivered_shift'] == 0.3
+    nd = out['null_distribution']
+    assert set(nd['draws']) == {nd['null_observed_per_mmhg']} and nd['null_observed_per_mmhg'] != 0.0
+    assert nd['p_two_sided'] == 1.0
+
+
+def test_centered_shift_balance_is_decided_exactly_at_the_threshold():
+    """astra: the exact balance error is 1/5, but float64 gave 0.20000000000000018 and failed the gate."""
+    gate = ws.evaluate_ratio_gate([0.875, 0.875, 1.4375], [2, 0.875, 1.4375], [100, 100, 104], [101.25, 100, 104],
+                                  platt_slopes=[1.0])
+    assert gate['shift_balance_error'] == 0.2 and gate['shift_balance_ratio'] == 1.2
+    assert all(gate['checks'].values()) and len(gate['checks']) == 5 and gate['passed']
+    worse = ws.evaluate_ratio_gate([0.875, 0.875, 1.4375 + 2 ** -40], [2, 0.875, 1.4375], [100, 100, 104],
+                                   [101.25, 100, 104], platt_slopes=[1.0])
+    assert worse['shift_balance_error'] > 0.2 and not worse['checks']['centered_shift_balance']
+
+
+def test_scoring_accepts_zero_ratios_with_a_positive_mean():
+    """astra: r_a = [0, 2] is a valid density ratio (mean 1) but (r_a > 0).all() refused it."""
+    s = ws.score_within_state_estimate('z', np.array([1.0, 2.0]), np.array([1.0, 2.0]), np.array([2.0, 2.0]),
+                                       np.array([0.0, 2.0]), np.array([0, 1]), np.array(['a', 'b']), {}, 1.0,
+                                       moved=np.array([True, False]), delta=2)
+    assert s['one_step']['per_mmhg'] == 0.5 and s['hajek_one_step']['per_mmhg'] == 0.5
+    for bad in ([-0.5, 2.5], [0.0, 0.0], [0.0, np.inf]):
+        with pytest.raises(ValueError, match='density ratio'):
+            ws.score_within_state_estimate('z', np.ones(2), np.ones(2), np.ones(2), np.array(bad), np.array([0, 1]),
+                                           np.array(['a', 'b']), {}, 1.0)
+
+
+def test_exactly_proportional_linear_shift_has_exact_beta_and_zero_se():
+    """astra: 0.060000000000000005 / 0.6 = 0.10000000000000002 left a one-ulp residual (SE 6.7e-18)."""
+    from oxyformer.explore import suite_b as sb
+    m = np.arange(10) < 3
+    y = np.zeros(10)
+    s = ws.score_within_state_estimate('p', y, y, 0.2 * m, np.ones(10), np.arange(10) % 2, np.arange(10).astype(str),
+                                       {}, 0.6, moved=m, delta=2)
+    assert float(np.mean(0.2 * m)) / 0.6 == 0.10000000000000002                    # the float64 route
+    for key in ('one_step', 'hajek_one_step'):
+        assert s[key]['per_mmhg'] == 0.1 and s[key]['se_cluster_per_mmhg'] == 0.0 and s[key]['se_iid_per_mmhg'] == 0.0
+    ev = sb.evaluate_release_gates([sb.suite_b_record(s, 0.1)] * 1000, scenario='SB2_nonlinear_interact',
+                                   se_key='cluster')
+    assert ev['verdict'] == 'PASS'
+    noisy = ws.score_within_state_estimate('p', y, y, 0.2 * m + 1e-9 * np.arange(10), np.ones(10), np.arange(10) % 2,
+                                           np.arange(10).astype(str), {}, 0.6, moved=m, delta=2)
+    assert noisy['one_step']['se_cluster_per_mmhg'] > 0                            # not proportional: untouched
+
+
+def test_state_inference_validates_every_weight_before_dropping_zeros():
+    """astra: [1, nan, 1] or [1, -1, 1] silently dropped a state instead of raising."""
+    u, states = np.array([1.0, -2.0, 1.0]), np.array(['A', 'B', 'C'])
+    for bad in ([1.0, np.nan, 1.0], [1.0, -1.0, 1.0], [1.0, np.inf, 1.0]):
+        with pytest.raises(ValueError, match='finite and nonnegative'):
+            ws.compute_state_cluster_inference(u, states, weights=np.array(bad))
+
+
+def test_run_within_state_rejects_colliding_combination_labels():
+    """astra: a combination labelled NULL_LABEL (or a duplicate) could overwrite the unpermuted comparator."""
+    data = synthetic_inputs(n_states=3, counties_per_state=6, tracts=4)
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    for combos in ([('x', 'A6-Q', 'A7-g'), ('x', 'A6-Q', 'A7-g')], [(ws.NULL_LABEL, 'A6-Q', 'A7-g')]):
+        with pytest.raises(ValueError, match='label'):
+            ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q], g_learners=[g], combos=combos,
+                                null_learners=([q], [g]))

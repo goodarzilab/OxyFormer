@@ -237,7 +237,8 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     the directional derivative towards a zero-weight row with the other outcome.
 
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
-    ``[clip, 1 - clip]`` before ``logit``. The root of the strictly decreasing score is
+    ``[clip, min(1 - clip, nextafter(1, 0))]`` before ``logit`` (``1 - clip`` rounds to 1.0 once
+    ``clip < 2**-54``, and the upper end must stay below 1). The root of the strictly decreasing score is
     found on the regression weights normalised to unit total, ``h = q r_a / sum q r_a``, so
     rescaling ``q r_a`` by any positive constant changes neither the optimum nor any stopping
     rule: Newton from ``eps = 0`` is accepted only when ``|sum h (Y - mu_a*)| <= 0.01 * tolerance *
@@ -260,7 +261,8 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     require(bool((r >= 0).all()), "negative density ratio")
     if likelihood == "logistic":
         require(bool(((y == 0) | (y == 1)).all()), "binary outcomes must be 0 or 1")
-        mu, md = np.clip(mu, clip, 1.0 - clip), np.clip(md, clip, 1.0 - clip)
+        upper = min(1.0 - clip, float(np.nextafter(1.0, 0.0)))   # 1 - 1e-17 == 1.0 in float64: keep logit finite
+        mu, md = np.clip(mu, clip, upper), np.clip(md, clip, upper)
     active = (q > 0) & (r > 0)
     total = float((q * r)[active].sum())
     h = q * r / total if total > 0 else q * r          # unit-total regression weights: scale-free stopping

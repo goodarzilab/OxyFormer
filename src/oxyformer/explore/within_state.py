@@ -901,6 +901,8 @@ def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray
     if weights is not None:
         weights = np.asarray(weights, dtype=np.float64)
         require(weights.shape == (n,), 'state inference weights are misaligned')
+        require(bool(np.isfinite(weights).all() and (weights >= 0).all()),
+                'state inference weights must be finite and nonnegative')          # before any row is dropped
         active = weights > 0
         require(bool(active.any()), 'state inference needs a positive target weight')
         eif_centered, states, weights = eif_centered[active], states[active], weights[active]
@@ -1008,7 +1010,8 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
     * ``mass``: ``|E_q[r_a] - 1| <= 0.10``, with ``E_q[r_a - 1]`` summed in exact rational
       arithmetic so rounding ``E_q[r_a]`` before subtracting 1 cannot flip the check;
     * ``centered_shift_balance``: ``|E_q[(r_a - 1)(A - E_q[A])] / E_q[d(A, X) - A] - 1| <= 0.20``
-      (the reweighted mean exposure moves by the delivered shift);
+      (the reweighted mean exposure moves by the delivered shift), recomputed in exact rational
+      arithmetic when the float64 error is near the threshold;
     * ``nu2_orth_positive``: ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2] = -1 - uLSIF > 0``,
       i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss.
 
@@ -1043,13 +1046,33 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
     centered = float(q @ ((r_a - 1.0) * (a - a_bar)))
     balance_ratio = centered / delivered if delivered != 0 else None
     balance_error = abs(balance_ratio - 1.0) if balance_ratio is not None else None
+    max_balance = float(thresholds['max_shift_balance_error'])
+    if balance_error is not None and abs(balance_error - max_balance) <= 1e-7 * (1.0 + abs(balance_ratio)):
+        # Near the threshold the float64 ratio of two centred dot products can round either way: recompute
+        # sum w (r_a - 1)(A - A_bar) / sum w (d - A) exactly in rationals and decide on that.
+        raw = np.ones(n) if weights is None else np.asarray(weights, dtype=np.float64)
+        fw, fr, fa, fd = ([Fraction(float(v)) for v in x] for x in (raw, r_a, a, a_d))
+        total = sum(fw, Fraction(0))
+        a_mean = sum((wi * ai for wi, ai in zip(fw, fa)), Fraction(0)) / total
+        den = sum((wi * (di - ai) for wi, ai, di in zip(fw, fa, fd)), Fraction(0))
+        if den != 0:
+            exact_ratio = sum((wi * (ri - 1) * (ai - a_mean) for wi, ri, ai in zip(fw, fr, fa)), Fraction(0)) / den
+            balance_ratio, balance_error = float(exact_ratio), abs(exact_ratio - 1)
+    if balance_error is None:
+        balance_ok = False
+    elif isinstance(balance_error, Fraction):
+        balance_ok = balance_error <= Fraction(max_balance)
+    else:
+        balance_ok = balance_error <= max_balance
+    if isinstance(balance_error, Fraction):
+        balance_error = float(balance_error)
     riesz = riesz_diagnostics(r_a, r_d, q)
     t = dict(thresholds)
     checks = dict(
         nonnegative=bool((r_a >= 0).all() and (r_d >= 0).all()),
         platt_slope_positive=slopes_ok,
         mass=bool(mass_ok),
-        centered_shift_balance=balance_error is not None and balance_error <= t['max_shift_balance_error'],
+        centered_shift_balance=bool(balance_ok),
         nu2_orth_positive=riesz['nu2_orth'] > t['min_nu2_orth'])
     lo, hi = float(a.min()), float(a.max())
     tails = {}
@@ -1166,7 +1189,8 @@ def score_within_state_estimate(
     n = len(y)
     require(all(len(v) == n for v in (mu_a, mu_d, r_a, fold_ids, counties)), 'scoring inputs are misaligned')
     require(np.isfinite(delivered_shift) and delivered_shift > 0, 'delivered shift must be positive')
-    require(np.isfinite(r_a).all() and (r_a > 0).all(), 'density ratio must be positive and finite')
+    require(np.isfinite(r_a).all() and (r_a >= 0).all() and float(np.mean(r_a)) > 0,
+            'density ratio must be finite and nonnegative with a positive mean')
     require((moved is None) == (delta is None), 'moved and delta are supplied together')
     if moved is None:
         shift_per_row = np.full(n, float(delivered_shift))
@@ -1185,6 +1209,7 @@ def score_within_state_estimate(
     # Uncentred ratio residual first, centred second: when phi == beta s identically it is exactly 0.0,
     # where eif - psi - beta (s - s_bar) leaves float64 cancellation residue.
     resid = eif - beta * shift_per_row
+    beta, resid = _exact_proportional(eif, shift_per_row, beta, resid)
     u_ratio = (resid - float(np.mean(resid))) / s_bar
     inf = compute_conley_inference(u_ratio, counties, county_locs)
     inf_fixed = compute_conley_inference(eif - psi, counties, county_locs)
@@ -1198,6 +1223,7 @@ def score_within_state_estimate(
     eif_hajek = plugin + (r_a / mean_r) * (residual - c_hajek) - residual
     eif_hajek_c = eif_hajek - np.mean(eif_hajek)
     resid_hajek = (eif_hajek + c_hajek) - beta_hajek * shift_per_row        # mean(eif_hajek) = psi_hajek - c
+    beta_hajek, resid_hajek = _exact_proportional(eif_hajek + c_hajek, shift_per_row, beta_hajek, resid_hajek)
     u_ratio_hajek = (resid_hajek - float(np.mean(resid_hajek))) / s_bar
     inf_hajek = compute_conley_inference(u_ratio_hajek, counties, county_locs)
     inf_hajek_fixed = compute_conley_inference(eif_hajek_c, counties, county_locs)
@@ -1266,6 +1292,25 @@ def score_within_state_estimate(
                             inference=inf_hajek, **ses('se_fixed_dose_', inf_hajek_fixed, per_mmhg),
                             inference_fixed_dose=inf_hajek_fixed, **state_hajek),
         per_fold=per_fold, flag_stratified_descriptive=strata)
+
+
+def _exact_proportional(phi: np.ndarray, shifts: np.ndarray, beta: float,
+                        resid: np.ndarray) -> tuple[float, np.ndarray]:
+    """``(beta, resid)``, made exact when ``phi`` is exactly proportional to the row shifts.
+
+    When the float64 residual ``phi - beta s`` is within ``1e-12 max(1, max |phi|)`` of zero, the
+    check ``phi_i * mean(s) == mean(phi) * s_i`` is redone in exact rational arithmetic on every
+    row; if it holds, ``beta = mean(phi) / mean(s)`` (rounded once) and the residual is exactly
+    zero, so an exactly linear zero-noise shift has SE exactly 0 (``0.06 / 0.6`` would otherwise
+    leave a one-ulp residue). Any other case is returned unchanged.
+    """
+    if not len(phi) or float(np.max(np.abs(resid))) > 1e-12 * max(1.0, float(np.max(np.abs(phi)))):
+        return beta, resid
+    fphi, fs = [Fraction(float(v)) for v in phi], [Fraction(float(v)) for v in shifts]
+    phi_mean, s_mean = sum(fphi, Fraction(0)) / len(fphi), sum(fs, Fraction(0)) / len(fs)
+    if s_mean == 0 or any(p * s_mean != phi_mean * s for p, s in zip(fphi, fs)):
+        return beta, resid
+    return float(phi_mean / s_mean), np.zeros_like(resid)
 
 
 def _scaled_inference(inf: Mapping[str, Any], s_bar: float) -> dict:
@@ -1364,6 +1409,9 @@ def run_within_state(
     """
     require(n_splits >= 2, 'at least two outer folds required')
     require(isinstance(n_null_perms, (int, np.integer)) and n_null_perms >= 1, 'n_null_perms must be >= 1')
+    labels = [label for label, _, _ in combos]
+    require(len(set(labels)) == len(labels), f'duplicate combination labels {labels}')
+    require(NULL_LABEL not in labels, f'a combination may not be labelled {NULL_LABEL!r}')
     inf_states = np.asarray(data.states if inference_states is None else inference_states)
     require(len(inf_states) == len(data.a), 'inference_states is misaligned')
     splits = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
@@ -1380,6 +1428,7 @@ def run_within_state(
     gates = _ratio_gates(fits, [g.name for g in g_learners], a_t, data.shifted(delta)[target])
     selection = select_g_learner(gates)
     results = {}
+    unpermuted: dict[tuple[str, str], tuple[str, float]] = {}      # (Q, g) -> (label, per-mmHg estimate)
     for label, q, g in combos:
         require(q in fits.mu_a and g in fits.r_a, f'{label}: unknown learner {q} or {g}')
         results[label] = score_within_state_estimate(label, y_t, fits.mu_a[q], fits.mu_d[q], fits.r_a[g],
@@ -1390,6 +1439,7 @@ def run_within_state(
                                                  ratio_gate_passed=gates[g]['passed']),
                               g_learner=g, ratio_gate=gates[g],
                               inference_tier=INFERENCE_TIERS[0] if gates[g]['passed'] else INFERENCE_TIERS[1])
+        unpermuted.setdefault((q, g), (label, results[label]['one_step']['per_mmhg']))
     null = null_distribution = null_gate = None
     null_delivered = None
     if null_learners is not None:
@@ -1405,7 +1455,7 @@ def run_within_state(
             fit_k = fit_cross_fitted_within_state(null_data, splits, delta=delta,
                                                   q_learners=nq if k == 0 else nq[:1],
                                                   g_learners=ng if k == 0 else ng[:1], all_states=all_states, log=log)
-            d_k = float(delta * moved_null[target].mean())
+            d_k = float(delta * int(moved_null[target].sum()) / int(target.sum()))   # as `delivered`, bitwise
             score_k = score_within_state_estimate(
                 NULL_LABEL, y_t, fit_k.mu_a[qn], fit_k.mu_d[qn], fit_k.r_a[gn], fit_k.fold_ids, c_t, county_locs,
                 d_k, flags, moved=moved_null[target], delta=delta, states=s_t)
@@ -1422,9 +1472,9 @@ def run_within_state(
         reference = PRIMARY_LABEL if PRIMARY_LABEL in results else (combos[0][0] if combos else None)
         primary_observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
         q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}
-        same = next((label for label, q, g in combos if q_of.get(q) == nq[0] and g_of.get(g) == ng[0]), None)
+        same = next((key for key in unpermuted if q_of.get(key[0]) == nq[0] and g_of.get(key[1]) == ng[0]), None)
         if same is not None:                      # identical estimator objects: its unpermuted value is known
-            null_observed, source = results[same]['one_step']['per_mmhg'], f'combo:{same}'
+            null_observed, source = unpermuted[same][1], f'combo:{unpermuted[same][0]}'
         else:                                     # the null estimator itself on the unpermuted data
             fit_0 = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=nq[:1], g_learners=ng[:1],
                                                   all_states=all_states, log=log)

@@ -211,8 +211,9 @@ def cv_tmle_confirmation(
         require(bool(np.isin(y, (0.0, 1.0)).all()), 'logistic CV-TMLE requires 0/1 outcomes')
         out_a, out_d = (mu_a <= 0) | (mu_a >= 1), (mu_d <= 0) | (mu_d >= 1)
         n_clip_a, n_clip_d = int(out_a.sum()), int(out_d.sum())
-        target_a = np.where(out_a, np.clip(mu_a, clip_eps, 1.0 - clip_eps), mu_a)
-        target_d = np.where(out_d, np.clip(mu_d, clip_eps, 1.0 - clip_eps), mu_d)
+        upper = min(1.0 - clip_eps, float(np.nextafter(1.0, 0.0)))   # never 1.0, even for clip_eps < 2**-54
+        target_a = np.where(out_a, np.clip(mu_a, clip_eps, upper), mu_a)
+        target_d = np.where(out_d, np.clip(mu_d, clip_eps, upper), mu_d)
     fluct = fit_fluctuation(target_a, target_d, r_a, r_d, y, q, likelihood)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
@@ -326,8 +327,9 @@ def weighted_intercept_tmle(
     n_clip_a = n_clip_d = 0
     if likelihood == 'logistic':
         require(bool(np.isin(y, (0.0, 1.0)).all()), 'logistic weighted-intercept TMLE requires 0/1 outcomes')
-        n_clip_a = int(((mu_a < clip_eps) | (mu_a > 1.0 - clip_eps)).sum())
-        n_clip_d = int(((mu_d < clip_eps) | (mu_d > 1.0 - clip_eps)).sum())
+        upper = min(1.0 - clip_eps, float(np.nextafter(1.0, 0.0)))
+        n_clip_a = int(((mu_a < clip_eps) | (mu_a > upper)).sum())
+        n_clip_d = int(((mu_d < clip_eps) | (mu_d > upper)).sum())
     fluct = fit_weighted_intercept(mu_a, mu_d, r_a, y, q, likelihood, clip=clip_eps)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
@@ -615,6 +617,8 @@ def compute_dml_ovb_bounds(
     sigma2 = float(q @ e ** 2)
     riesz = riesz_diagnostics(r_a, r_d, q)
     nu2_plug, nu2_orth = riesz['nu2_plug'], riesz['nu2_orth']
+    if not isinstance(ratio_gate_passed, (bool, np.bool_)):    # 'False' or 0 is never coerced to a verdict
+        raise TypeError('ratio_gate_passed must be a bool')
     gate = bool(ratio_gate_passed)
     s_plug = float(np.sqrt(sigma2 * nu2_plug)) / shift if nu2_plug > 0 else None
     s_orth = float(np.sqrt(sigma2 * nu2_orth)) / shift if nu2_orth > 0 else None
