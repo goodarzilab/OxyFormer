@@ -459,10 +459,12 @@ def _window_denominators(denominators_df: Any, windows: Mapping[str, tuple[int, 
 def attach_co_exposures(panel: pd.DataFrame, co_exposures: pd.DataFrame) -> pd.DataFrame:
     """Left-join municipal co-exposures (any of :data:`CO_EXPOSURE_COVS`) on ``muni_id``.
 
-    Only the named co-exposure columns are taken; ``muni_id`` may be an integer, an integral
-    float or text (``1001``, ``1001.0``, ``'1001.0'``, ``'01001'`` all join ``'01001'``). A repeated
-    or non-integral ``muni_id``, or a column that is not a co-exposure, raises ``ValueError``.
-    Missing municipalities stay ``NaN``.
+    Only the named co-exposure columns are taken. ``muni_id`` in *both* frames may be an
+    integer, an integral float or text (``1001``, ``1001.0``, ``'1001.0'``, ``'01001'``); both are
+    normalised to the 5-digit key, so the returned panel's ``muni_id`` is ``'01001'`` and keeps the
+    panel's rows, order and index. A repeated co-exposure ``muni_id``, a missing or non-integral
+    key in either frame, or a column that is not a co-exposure raises ``ValueError``. Missing
+    municipalities stay ``NaN``.
     """
     if 'muni_id' not in co_exposures.columns:
         raise ValueError('co_exposures needs a muni_id column')
@@ -474,7 +476,13 @@ def attach_co_exposures(panel: pd.DataFrame, co_exposures: pd.DataFrame) -> pd.D
     if co['muni_id'].duplicated().any():
         raise ValueError('co_exposures repeats a municipality')
     validate_mexico_spec('asmr_all_cause', extra)
-    return panel.drop(columns=[c for c in extra if c in panel.columns]).merge(co, on='muni_id', how='left')
+    keys = _muni_keys(panel['muni_id'], 'panel').to_numpy()
+    table = co.set_index('muni_id')
+    out = panel.drop(columns=[c for c in extra if c in panel.columns]).copy()
+    out['muni_id'] = keys
+    for col in extra:
+        out[col] = table[col].reindex(keys).to_numpy()
+    return out
 
 
 # ---------------------------------------------------------------------------

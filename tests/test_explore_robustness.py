@@ -446,7 +446,7 @@ def test_dml_ovb_bounds_are_the_exact_riesz_formulas_and_withheld_without_the_ga
     assert failed['withheld_reasons'] == ['ratio_gate_failed'] and failed['nu2_orth'] == pytest.approx(nu2_orth)
     worse = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_a / 2, estimate_per_mmhg=est, delivered_shift=shift,
                                       ratio_gate_passed=True)
-    assert worse['nu2_orth'] < 0 and worse['dml_rv_q1_orth'] is None and worse['dml_rv_q1_plug'] is not None
+    assert worse['nu2_orth'] < 0 and worse['dml_rv_q1_orth'] is None and worse['dml_rv_q1_plug'] is None
     assert worse['withheld_reasons'] == ['nu2_orth_nonpositive']
     crossing = rb.compute_dml_ovb_bounds(y, mu_a, r_a, r_d, estimate_per_mmhg=est, delivered_shift=shift,
                                          ratio_gate_passed=True, ci95_per_mmhg=[-0.15, 0.01])
@@ -779,3 +779,15 @@ def test_weighted_intercept_identity_influence_is_the_hajek_influence():
     assert out['tmle_per_mmhg'] == pytest.approx(beta, rel=1e-12)
     assert out['se_cluster_per_mmhg'] == pytest.approx(an.cluster_influence(u_ratio, v['clusters'])['se_cluster'],
                                                        rel=1e-10)
+
+
+def test_dml_plug_in_rv_is_withheld_when_nu2_orth_is_nonpositive_even_if_the_gate_passed():
+    """Review round 2 counterexample (terra): nu2_orth = -1 with a passing gate still emitted dml_rv_q1_plug."""
+    res = rb.compute_dml_ovb_bounds([1.0, 1.0], [0.0, 0.0], [2.0, 2.0], [2.0, 2.0], estimate_per_mmhg=1.0,
+                                    delivered_shift=1.0, ratio_gate_passed=True)
+    assert res['nu2_orth'] == -1.0 and res['nu2_plug'] == 1.0 and res['s_plug_per_mmhg'] == 1.0
+    assert res['dml_rv_q1_plug'] is None and res['dml_rv_q1_orth'] is None and res['rv_q1_alpha'] is None
+    assert res['withheld_reasons'] == ['nu2_orth_nonpositive']
+    with_ci = rb.compute_dml_ovb_bounds([1.0, 1.0], [0.0, 0.0], [2.0, 2.0], [2.0, 2.0], estimate_per_mmhg=1.0,
+                                        delivered_shift=1.0, ratio_gate_passed=True, ci95_per_mmhg=[0.5, 1.5])
+    assert with_ci['dml_rv_q1_plug'] is None and with_ci['rv_q1_alpha'] is None

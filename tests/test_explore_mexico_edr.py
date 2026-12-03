@@ -611,3 +611,16 @@ def test_ill_defined_share_counts_unknown_age_ill_defined_deaths():
     assert row['deaths_r00_r99'] == 1 and row['deaths_r00_r99_known_age'] == 0
     assert row['deaths_all_cause'] == 1                                 # ASMR inputs stay known-age only
     assert audit['n_deaths_r00_r99_unknown_age'] == 1 and audit['national_ill_defined_share'] == 0.5
+
+
+def test_attach_co_exposures_normalises_the_panel_keys_too():
+    """Review round 2 counterexample (terra): float64 keys in both frames raised a float64 / object merge error."""
+    joined = mx.attach_co_exposures(pd.DataFrame({'muni_id': [1001.0]}),
+                                    pd.DataFrame({'muni_id': [1001.0], 'temp_c': [20.0]}))
+    assert joined['muni_id'].tolist() == ['01001'] and joined['temp_c'].tolist() == [20.0]
+    panel = pd.DataFrame({'muni_id': [2001, 1001], 'x': [1.0, 2.0]}, index=[7, 3])
+    out = mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': ['01001'], 'pm25_ugm3': [25.0]}))
+    assert out.index.tolist() == [7, 3] and out['muni_id'].tolist() == ['02001', '01001']   # rows and order kept
+    assert np.isnan(out.loc[7, 'pm25_ugm3']) and out.loc[3, 'pm25_ugm3'] == 25.0 and out['x'].tolist() == [1.0, 2.0]
+    with pytest.raises(ValueError, match='panel: missing or non-integral'):
+        mx.attach_co_exposures(pd.DataFrame({'muni_id': [1001.5]}), pd.DataFrame({'muni_id': [1001], 'temp_c': [1.0]}))

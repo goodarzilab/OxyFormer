@@ -1662,7 +1662,10 @@ def fit_weighted_platt_calibrated_origin(
     (:func:`weighted_deterministic_subsample_idx`), so the capped originals are a sample of
     the target law ``P_w`` itself (e.g. ``equal_cluster`` or survey ``HV005`` weights) and
     each keeps the residual design weight ``w_i / pi_i`` (constant unless a weight
-    saturated ``pi_i = 1``; constant residual weights train the uniform path). The inner
+    saturated ``pi_i = 1``; constant residual weights train the uniform path). When the
+    training partition has at least ``inner_splits`` clusters, the draw keeps at least
+    ``inner_splits`` of them (a dropped cluster is swapped in with ``pi = 1``), so the cap
+    never makes an admissible fold fail ``fewer clusters than inner folds``. The inner
     folds then split the original rows by cluster, before any resampling, and out-of-fold
     logits are taken on the original validation pairs; Platt scaling is fitted on them with
     the pair weights. Training (inner and final) depends on the classifier:
@@ -1699,10 +1702,13 @@ def fit_weighted_platt_calibrated_origin(
     sampling = None
     if cap is not None and len(F0) > cap:           # outcome-blind PPS cap on positive-weight originals
         _check(ids_pos is not None and len(ids_pos) == len(F0), 'capped origin fits require row ids')
-        keep, pi = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}')
+        keep, pi, forced = weighted_deterministic_subsample_idx(ids_pos, w, cap=cap, salt=f'{salt}-{seed}',
+                                                                groups=clusters, min_groups=inner_splits,
+                                                                with_forced=True)
         w = np.where(pi > 0, w / np.where(pi > 0, pi, 1.0), 0.0)
         sampling = dict(cap_sampling='weighted_pps_systematic', n_candidates=int(len(F0)),
-                        n_saturated=int((pi[keep] >= 1.0).sum()))
+                        n_saturated=int((pi[keep] >= 1.0).sum()), n_forced_clusters=int(len(forced)),
+                        n_clusters_kept=int(len(np.unique(clusters[keep]))))
         if np.allclose(w[keep] / w[keep].mean(), 1.0, rtol=0.0, atol=1e-9):
             *ratios, diag = fit_platt_calibrated_origin(
                 F0[keep], F1[keep], F_eval, clusters[keep], make_classifier, seed=seed, ids=ids_pos[keep],
@@ -1757,15 +1763,25 @@ def fit_weighted_platt_calibrated_origin(
     return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
-def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt: str) -> tuple[np.ndarray, np.ndarray]:
+def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt: str, *, groups: Any = None,
+                                         min_groups: int = 0, with_forced: bool = False) -> tuple[np.ndarray, ...]:
     """Deterministic systematic PPS sample of ``cap`` rows with inclusion probability proportional to ``weights``.
 
-    Outcome-blind: reads ids and target weights only. Inclusion probabilities are
-    ``pi_i = min(1, c w_i)`` with ``c`` set (iteratively, for saturated rows) so that
-    ``sum pi = cap``. Rows are ordered by ``sha256(salt:id)`` and selected by systematic
+    Outcome-blind: reads ids, target weights and (optionally) cluster labels only. Inclusion
+    probabilities are ``pi_i = min(1, c w_i)`` with ``c`` set (iteratively, for saturated rows)
+    so that ``sum pi = cap``. Rows are ordered by ``sha256(salt:id)`` and selected by systematic
     sampling from a start in ``[0, 1)`` that is itself a hash of ``salt``, so every row is
     drawn at most once, exactly ``cap`` rows are drawn and the draw is reproducible.
-    Returns the sorted kept positions and ``pi`` for every row.
+
+    Cluster floor. With ``groups`` (aligned with ``ids``) and ``min_groups``, when the
+    positive-weight rows span at least ``k = min_groups`` groups and ``cap >= k`` but the draw
+    kept fewer than ``k``, missing groups are swapped in until ``k`` are present: each adds
+    its largest-weight row (hash order breaks ties) with ``pi = 1``, and each displaces the
+    smallest-weight kept row of the group with the most kept rows, so exactly ``cap`` rows
+    stay. Missing groups enter in order of total weight, then label hash.
+
+    Returns the sorted kept positions and ``pi`` for every row, plus the positions forced in
+    by the cluster floor when ``with_forced``.
     """
     _check(type(cap) is int and cap >= 1, 'cap must be a positive integer')
     ids = np.asarray(ids)
@@ -1791,7 +1807,34 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     points = start + np.arange(cap)
     picks = np.minimum(np.searchsorted(cumulative, points, side='right'), len(order) - 1)
     keep = np.unique(order[picks])
-    return np.sort(keep), pi
+    forced: list[int] = []
+    if groups is not None and min_groups > 0:
+        labels = np.asarray(groups).astype(str)
+        _check(labels.shape == ids.shape, 'PPS groups are misaligned with ids')
+        rank = np.empty(len(order), dtype=np.int64)
+        rank[order] = np.arange(len(order))                  # hash rank among positive rows
+        available = sorted(set(labels[positive].tolist()))
+        kept = set(keep.tolist())
+        present = {labels[i] for i in kept}
+        if len(available) >= min_groups and cap >= min_groups and len(present) < min_groups:
+            totals = {g: float(w[positive & (labels == g)].sum()) for g in available}
+            missing = sorted((g for g in available if g not in present),
+                             key=lambda g: (-totals[g], sha256(f'{salt}:group:{g}'.encode()).hexdigest()))
+            for g in missing[:min_groups - len(present)]:
+                rows = np.flatnonzero(positive & (labels == g))
+                add = int(min(rows.tolist(), key=lambda i: (-w[i], rank[i])))
+                counts: dict[str, int] = {}
+                for i in kept:
+                    counts[labels[i]] = counts.get(labels[i], 0) + 1
+                donor = max(sorted(counts), key=lambda h: counts[h])
+                drop = int(min((i for i in kept if labels[i] == donor), key=lambda i: (w[i], -rank[i])))
+                kept.discard(drop)
+                kept.add(add)
+                pi[add] = 1.0
+                forced.append(add)
+            keep = np.asarray(sorted(kept), dtype=np.int64)
+    keep = np.sort(keep)
+    return (keep, pi, np.asarray(sorted(forced), dtype=np.int64)) if with_forced else (keep, pi)
 
 
 def fit_weighted_g_cross_fit(

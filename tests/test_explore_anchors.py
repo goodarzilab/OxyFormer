@@ -2074,3 +2074,44 @@ def test_default_equal_cluster_weights_count_each_physical_psu_once():
     assert not np.allclose(w_psu / w_psu.sum(), w_cell / w_cell.sum())  # two-year sites no longer count twice
     gate = run['ratio_gates']['equal_cluster']['A7-g']
     assert gate['weighted_mean_r_a'] == pytest.approx(float(w_psu @ run['r_a']['equal_cluster']['A7-g']) / w_psu.sum())
+
+
+def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
+    """Review round 2 counterexample (terra): 7,500 'a' + 7,500 'b' + one 'c' (weight 0.1) at the 15,000 cap."""
+    n = 15_001
+    clusters = np.asarray(['a'] * 7_500 + ['b'] * 7_500 + ['c'])
+    ids = np.asarray([f'id{i:05d}' for i in range(n)])
+    w = np.ones(n)
+    w[-1] = 0.1
+    cap = ws.MAX_G_ORIGINAL_ROWS
+    misses = [s for s in range(12) if 'c' not in set(clusters[an.weighted_deterministic_subsample_idx(
+        ids, w, cap=cap, salt=f's{s}')[0]])]
+    assert misses                                           # without the floor the draw usually drops 'c'
+    for s in misses[:3]:
+        keep, pi, forced = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}', groups=clusters,
+                                                                   min_groups=3, with_forced=True)
+        assert len(keep) == cap and set(clusters[keep]) == {'a', 'b', 'c'}
+        assert forced.tolist() == [n - 1] and pi[n - 1] == 1.0
+        plain = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}')[0]
+        assert len(set(plain) - set(keep)) == 1 and set(keep) - set(plain) == {n - 1}   # one swap, nothing else
+    # Already 3 clusters, or a fold without 3 clusters: the floor changes nothing.
+    hit = next(s for s in range(12) if s not in misses) if len(misses) < 12 else None
+    if hit is not None:
+        np.testing.assert_array_equal(
+            an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{hit}', groups=clusters, min_groups=3)[0],
+            an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{hit}')[0])
+    two = np.where(clusters == 'c', 'b', clusters)
+    np.testing.assert_array_equal(
+        an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0', groups=two, min_groups=3)[0],
+        an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0')[0])
+    # End to end: the capped weighted origin fit no longer fails "fewer clusters than inner folds".
+    rng = np.random.default_rng(1)
+    F0 = rng.normal(size=(n, 2))
+    seed = next(sd for sd in range(40)      # a seed whose unfloored draw (salt 'a7-v2-<seed>') drops 'c'
+                if 'c' not in set(clusters[an.weighted_deterministic_subsample_idx(ids, w, cap=cap,
+                                                                                   salt=f'a7-v2-{sd}')[0]]))
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:20], clusters, w,
+                                                          lambda s: LogisticRegression(max_iter=300), seed=seed,
+                                                          ids=ids, cap=cap)
+    assert diag['n_forced_clusters'] == 1 and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
+    assert diag['cap_sampling'] == 'weighted_pps_systematic' and np.isfinite(ratio).all() and (ratio > 0).all()

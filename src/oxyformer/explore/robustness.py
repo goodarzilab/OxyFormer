@@ -528,9 +528,9 @@ def compute_dml_ovb_bounds(
 
     * ``sigma2 = E_q[(Y - mu_a)^2]`` (cross-fitted residual variance);
     * ``nu2_plug = E_q[(r_a - 1)^2]`` and ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2]``;
-    * ``dml_rv_q1_orth`` / ``dml_rv_q1_plug`` from each; ``None`` unless the ratio gate
-      passed, and the orthogonal value also when ``nu2_orth <= 0`` (the ratio does not
-      beat ``r == 1``);
+    * ``dml_rv_q1_orth`` / ``dml_rv_q1_plug`` from each; both ``None`` unless the ratio gate
+      passed *and* ``nu2_orth > 0`` (a ratio that does not beat ``r == 1`` validates neither
+      estimator of ``nu^2``);
     * ``rv_q1_alpha`` (orthogonal): ``None`` like the point values whenever the gate failed
       or ``nu2_orth <= 0`` (no bound is reported for an unvalidated ratio, not even ``0``);
       otherwise ``0.0`` when the calibrated interval ``ci95_per_mmhg`` crosses zero, else the
@@ -556,8 +556,9 @@ def compute_dml_ovb_bounds(
     gate = bool(ratio_gate_passed)
     s_plug = float(np.sqrt(sigma2 * nu2_plug)) / shift if nu2_plug > 0 else None
     s_orth = float(np.sqrt(sigma2 * nu2_orth)) / shift if nu2_orth > 0 else None
-    rv_orth = _rv_from_ratio(abs(est), s_orth) if gate and s_orth is not None else None
-    rv_plug = _rv_from_ratio(abs(est), s_plug) if gate and s_plug is not None else None
+    validated = gate and nu2_orth > 0
+    rv_orth = _rv_from_ratio(abs(est), s_orth) if validated and s_orth is not None else None
+    rv_plug = _rv_from_ratio(abs(est), s_plug) if validated and s_plug is not None else None
     rv_alpha = rv_alpha_case = None
     ci = None
     if ci95_per_mmhg is not None:
