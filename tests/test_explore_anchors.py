@@ -2209,3 +2209,106 @@ def test_pps_saturation_is_exact_and_never_zeroes_a_tiny_weight():
     assert len(grouped[0]) == 3 and (grouped[1] > 0).all()
     with pytest.raises(ValueError, match='whole number'):
         an._pps_inclusion(np.ones(4), 2.5)
+
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate regressions (terra, astra): exact rational systematic PPS
+# ---------------------------------------------------------------------------
+
+def test_exact_pps_inclusion_is_rational_sums_to_cap_and_is_positive():
+    from fractions import Fraction
+    p = an._pps_inclusion_exact([0.3, 1e-200, 2.0, 0.7, 5.0], 3)
+    assert all(isinstance(v, Fraction) for v in p) and sum(p) == Fraction(3)
+    assert p[2] == p[4] == 1 and all(0 < v <= 1 for v in p)
+    eps = Fraction(1e-200)
+    free = Fraction(0.3) + eps + Fraction(0.7)                         # one slot left after 5.0 and 2.0 saturate
+    assert p[1] == eps / free and p[0] == Fraction(0.3) / free and p[3] == Fraction(0.7) / free
+
+
+def test_cluster_floor_counts_a_cluster_as_guaranteed_only_at_exact_mass_one():
+    """astra: a PSU of exact mass 1 - 2**-32 passed the old >= 1 - 1e-9 shortcut, so the floor never engaged."""
+    from fractions import Fraction
+    e = 2.0 ** -32
+    ids = ['a1', 'a2', 'b1', 'b2', 'c1']
+    w = [10.0, 10.0, (1 + e) / 2, (1 + e) / 2, 1 - e]
+    groups = ['A', 'A', 'B', 'B', 'C']
+    plain = an._pps_inclusion_exact(w, 4)
+    assert plain[4] == Fraction(1 - e) < 1 and float(plain[4]) >= 1 - 1e-9          # the shortcut's blind spot
+    for s in range(100):
+        keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, 4, f'e{s}', groups=groups, min_groups=3,
+                                                                   with_design=True)
+        assert design['cap_design'] == 'stratified_floor'
+        assert len(keep) == 4 and {groups[i] for i in keep} == {'A', 'B', 'C'}
+    np.testing.assert_allclose(pi, [1.0, 1.0, 0.5, 0.5, 1.0])
+
+
+def test_cluster_pps_conditional_probability_never_underflows():
+    """astra: pi_g * w_i / W_g underflowed to 0 for a 1e-200 singleton; w_i / W_g = 1 is now taken first."""
+    keep, pi, design = an.weighted_deterministic_subsample_idx(list('abcde'), [5., 5., 1., 1., 1e-200], 3, 'case-a',
+                                                               groups=list('AABCD'), min_groups=3, with_design=True)
+    assert design['cap_design'] == 'cluster_pps' and len(keep) == 3 and len({'AABCD'[i] for i in keep}) == 3
+    assert pi[4] > 0 and pi[4] == pytest.approx(1e-200, rel=1e-12) and pi.sum() == pytest.approx(3.0)
+
+
+def test_exact_cumulative_sums_never_draw_a_row_twice():
+    """terra / astra: float cumulative sums gave the 1e-20 last row a zero-width interval and drew duplicates."""
+    for s in range(300):
+        keep, pi = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1.0, 1.0, 1.0, 1e-20], 3, f't{s}')
+        assert len(keep) == len(set(keep.tolist())) == 3 and (pi > 0).all()
+    rng = np.random.default_rng(11)
+    for trial in range(60):                                # mixed magnitudes, caps near the row count
+        n = 10
+        w = 10.0 ** rng.uniform(-300, 300, n) if trial % 3 == 0 else rng.uniform(0.01, 1.0, n) * (
+            10.0 ** rng.integers(-20, 20, n))
+        w[rng.integers(0, n)] = 0.25 + 2.0 ** -54
+        cap = int(rng.integers(1, n))
+        ids = [f'r{i}' for i in range(n)]
+        assert all(v > 0 for v in an._pps_inclusion_exact(w, cap))        # exact; the float64 view may underflow
+        for s in range(10):
+            keep, pi = an.weighted_deterministic_subsample_idx(ids, w, cap, f'x{trial}-{s}')
+            assert len(keep) == len(set(keep.tolist())) == cap and (pi[keep] > 0).all() and (pi >= 0).all()
+        groups = [f'g{i % 4}' for i in range(n)]
+        if cap >= 3:
+            keep, _ = an.weighted_deterministic_subsample_idx(ids, w, cap, f'y{trial}', groups=groups, min_groups=3)
+            assert len(keep) == cap and len({groups[i] for i in keep}) >= 3
+
+
+def test_lazy_sha256_start_is_read_exactly_as_far_as_a_comparison_needs():
+    """astra: the start was a 52-bit quantised hash; it is now an exact lazy bit stream compared without rounding."""
+    from fractions import Fraction
+    from hashlib import sha256
+    chunk = [int.from_bytes(sha256(f's:systematic-start:{c}'.encode()).digest(), 'big') for c in range(3)]
+    u = an._LazyUniform('s')
+    assert u.below(1, 1) and not u.below(0, 1) and u._bits == 256
+    t = Fraction(chunk[0], 2 ** 256)                       # the lower end of the first dyadic interval: u >= t
+    assert not u.below(t.numerator, t.denominator) and u._bits == 256
+    u512 = (chunk[0] << 256) | chunk[1]
+    lo, hi = Fraction(u512, 2 ** 512), Fraction(u512 + 1, 2 ** 512)   # inside the 256-bit interval: needs chunk 1
+    assert not u.below(lo.numerator, lo.denominator) and u._bits == 512
+    assert u.below(hi.numerator, hi.denominator) and u._bits == 512
+    mid = Fraction(2 * u512 + 1, 2 ** 513)                 # resolved by the first bit of chunk 2
+    assert u.below(mid.numerator, mid.denominator) == (chunk[2] >> 255 == 0) and u._bits == 768
+    again = an._LazyUniform('s')
+    assert again.below(hi.numerator, hi.denominator) and again._bits == 512        # deterministic stream
+    quarter = Fraction(1, 4) + Fraction(1, 2 ** 54)        # no 52-bit quantisation of the comparison
+    assert an._LazyUniform('s').below(quarter.numerator, quarter.denominator) == (Fraction(u512, 2 ** 512) < quarter)
+
+
+def test_run_anchor_null_compares_with_the_same_estimator_on_unpermuted_data():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    combos = [(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    same = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+    refit = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos,
+                          null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    for scheme in ('equal_cluster', 'equal_unit'):
+        nd = same['null_distribution'][scheme]
+        assert nd['observed_label'] == f'combo:{an.ANCHOR_PRIMARY_LABEL}'
+        assert nd['null_observed_per_mmhg'] == nd['observed_per_mmhg']
+        nr = refit['null_distribution'][scheme]
+        assert nr['observed_label'] == 'null_learners_on_unpermuted_data' and nr['primary_label'] == (
+            an.ANCHOR_PRIMARY_LABEL)
+        assert nr['p_two_sided'] == pytest.approx((1 + (abs(nr['draws'][0]) >= abs(nr['null_observed_per_mmhg'])))
+                                                  / 2)

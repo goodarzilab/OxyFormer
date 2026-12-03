@@ -238,9 +238,12 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
 
     ``likelihood='logistic'`` needs 0/1 outcomes; ``mu_a`` and ``mu_d`` are clipped into
     ``[clip, 1 - clip]`` before ``logit``. The root of the strictly decreasing score is
-    found by Newton from ``eps = 0``, accepted only when the score residual meets
-    ``0.01 * tolerance * max(1, sum q r_a |Y|, sum q r_a |mu_a*|)`` (the final guard's scale);
-    otherwise (or with ``max_newton=0``) Brent solves it on a doubling bracket. When every
+    found on the regression weights normalised to unit total, ``h = q r_a / sum q r_a``, so
+    rescaling ``q r_a`` by any positive constant changes neither the optimum nor any stopping
+    rule: Newton from ``eps = 0`` is accepted only when ``|sum h (Y - mu_a*)| <= 0.01 * tolerance *
+    max(1, sum h |Y|, sum h |mu_a*|)`` (the final guard's own scale) and its own step has vanished
+    (``|delta eps| <= 1e-10 max(1, |eps|)``, also scale-free); otherwise (or with
+    ``max_newton=0``) Brent solves it on a doubling bracket. When every
     positive-mass outcome is 0 (or 1) the optimum is ``eps = -inf`` (``+inf``), reported as
     ``status='boundary'`` without a fabricated finite value. ``likelihood='identity'`` has
     the closed form ``eps = sum q r_a (Y - mu_a) / sum q r_a``, which makes the value
@@ -259,7 +262,8 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         require(bool(((y == 0) | (y == 1)).all()), "binary outcomes must be 0 or 1")
         mu, md = np.clip(mu, clip, 1.0 - clip), np.clip(md, clip, 1.0 - clip)
     active = (q > 0) & (r > 0)
-    h = q * r
+    total = float((q * r)[active].sum())
+    h = q * r / total if total > 0 else q * r          # unit-total regression weights: scale-free stopping
     iterations, status = 0, "converged"
 
     def update(base, eps):
@@ -273,10 +277,9 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         return float(h[active] @ (y[active] - update(mu[active], eps)))
 
     def guard(eps):
-        """The final acceptance quantities: score residual ``sum q r (Y - mu_a*)`` and its scale."""
+        """The acceptance quantities on unit-total weights: ``sum h (Y - mu_a*)`` and its scale."""
         factual = update(mu, eps)
-        return (float(q @ (r * (y - factual))),
-                max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual)))))
+        return (float(h @ (y - factual)), max(1.0, float(h @ np.abs(y)), float(h @ np.abs(factual))))
 
     if not active.any():
         epsilon, status = 0.0, "flat"
@@ -292,12 +295,15 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
         for step_number in range(1, int(max_newton) + 1):
             iterations = step_number
             residual_now, size_now = guard(epsilon)
-            if abs(residual_now) <= 0.01 * tolerance * size_now:
-                converged = True
-                break
             p = update(mu[active], epsilon)
             slope = float(h[active] @ (p * (1.0 - p)))
-            step = residual_now / slope if slope > 0 else 0.0
+            step = residual_now / slope if slope > 0 else float("nan")
+            # Accept only at the root: a small residual *and* a vanishing Newton step (both invariant to
+            # rescaling q r_a), so near-clip flat scores cannot stop far from the root Brent would find.
+            if abs(residual_now) <= 0.01 * tolerance * size_now and (
+                    residual_now == 0.0 or (np.isfinite(step) and abs(step) <= 1e-10 * max(1.0, abs(epsilon)))):
+                converged = True
+                break
             if not np.isfinite(step) or step == 0.0 or abs(step) > 50.0:
                 break
             epsilon += step
@@ -337,8 +343,9 @@ def fit_weighted_intercept(mu_a, mu_d, r_a, outcomes, weights, likelihood="logis
     scores = shifted - y + kappa_w * correction
     influence = q * (scores - value)
     residual = float(q @ correction)
-    size = max(1.0, float(q @ (r * np.abs(y))), float(q @ (r * np.abs(factual))))
-    require(status == "boundary" or abs(residual) <= tolerance * size, "targeting residual exceeds tolerance")
+    if status not in ("boundary", "flat"):
+        normalised, size = guard(epsilon)
+        require(abs(normalised) <= tolerance * size, "targeting residual exceeds tolerance")
     return Fluctuation(float(epsilon), tuple(factual), tuple(shifted), value, tuple(scores), tuple(influence),
                        residual, float(q @ scores - value), int(iterations), status)
 

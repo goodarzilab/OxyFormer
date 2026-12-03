@@ -379,3 +379,24 @@ def test_logistic_boundary_ratio_keeps_only_the_slowest_decaying_terms():
     assert logistic_boundary_ratio(one, half, one, one, half, [2.0], -1) == np.inf   # not differentiable
     assert logistic_boundary_ratio([0.0], half, one, one, half, one, -1) == 0.0
     assert logistic_boundary_ratio(one, half, one, [0.0], half, one, 1) == 1.0
+
+
+
+def test_weighted_intercept_is_invariant_to_rescaling_the_regression_weights():
+    """astra: with q r_a summing to 1e-6 the max(1, .) guard stopped Newton at eps = 0; Brent found the root."""
+    args = ([2e-6, 1 - 1e-6], [.5, .5], [1e-6, 1e-6], [0, 1], [1, 1])
+    newton, brent = fit_weighted_intercept(*args), fit_weighted_intercept(*args, max_newton=0)
+    assert brent.status == "converged_brent" and newton.status == "converged"
+    # Exact root: logit(2e-6) + eps = -(logit(1 - 1e-6) + eps), i.e. eps = log(0.5 (1 - 2e-6) / (1 - 1e-6)) / 2.
+    root = 0.5 * np.log(0.5 * (1 - 2e-6) / (1 - 1e-6))
+    for f in (newton, brent):
+        assert f.epsilon == pytest.approx(root, abs=1e-9)                         # -0.34657
+        assert f.value == pytest.approx(expit(root) - 0.5, abs=1e-9)              # -0.08579
+    assert newton.epsilon == pytest.approx(-0.34657, abs=1e-5) and newton.value == pytest.approx(-0.08579, abs=1e-5)
+    for scale in (1e6, 1e-6, 3.0):                                    # rescaling r_a: same optimum and scores
+        g = fit_weighted_intercept(args[0], args[1], [r * scale for r in args[2]], args[3], args[4])
+        assert g.epsilon == pytest.approx(newton.epsilon, abs=1e-9)
+        assert g.value == pytest.approx(newton.value, abs=1e-12)
+        assert_allclose(g.scores, newton.scores, rtol=1e-7, atol=1e-12)
+        w = fit_weighted_intercept(args[0], args[1], args[2], args[3], [scale, scale])   # and the target weights
+        assert w.epsilon == pytest.approx(newton.epsilon, abs=1e-12)

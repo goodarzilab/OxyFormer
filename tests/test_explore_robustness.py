@@ -498,7 +498,7 @@ def test_weighted_intercept_logistic_tmle_is_bounded_and_ignores_r_d():
                                      clusters=v['clusters'], states=v['states'])
     f = fit_weighted_intercept(v['mu_a'], v['mu_d'], v['r_a'], v['y'], w, 'logistic')
     q = w / w.sum()
-    assert res['psi'] == f.value and res['estimator'] == 'weighted_intercept_logistic_tmle'
+    assert res['psi'] == pytest.approx(f.value, rel=1e-12) and res['estimator'] == 'weighted_intercept_logistic_tmle'
     assert abs(q @ (v['r_a'] * (v['y'] - expit(np.log(v['mu_a'] / (1 - v['mu_a'])) + f.epsilon)))) < 1e-10
     assert ((np.asarray(f.mu_d) > 0) & (np.asarray(f.mu_d) < 1)).all()
     # An inflated shifted ratio (e.g. extrapolated off support) moves the legacy r_d TMLE, never this one.
@@ -885,3 +885,23 @@ def test_cv_tmle_withholds_inference_when_the_boundary_derivative_is_infinite():
     finite = rb.cv_tmle_confirmation([0.0, 1.0], [0.5, 0.5], [0.5, 0.5], [1.0, 1.0], [1.0, 1.0], **kw)
     assert finite['linearisation_factor'] == pytest.approx(1.0) and finite['inference_withheld_reason'] is None
     assert finite['se_cluster_per_mmhg'] is not None and finite['state_cr1'] is not None
+
+
+
+def test_flat_weighted_intercept_fluctuation_withholds_inference_when_a_ratio_row_has_no_weight():
+    """astra: no positive-weight row has r_a > 0, so weighting the r_a > 0 row moves the contrast by a jump."""
+    res = rb.weighted_intercept_tmle([0, 0, 1], [.5] * 3, [.5] * 3, [0, 0, 1], delivered_shift=1, weights=[1, 1, 0],
+                                     clusters=['a', 'b', 'c'], states=['s', 's', 't'])
+    assert res['status'] == 'flat' and res['ci95_cluster_per_mmhg'] is None and res['se_cluster_per_mmhg'] is None
+    assert res['state_cr1'] is None and res['inference_withheld_reason'] == 'flat_fluctuation_discontinuous'
+    jump = rb.weighted_intercept_tmle([0, 0, 1], [.5] * 3, [.5] * 3, [0, 0, 1], delivered_shift=1,
+                                      weights=[1, 1, 1e-9])['psi']
+    assert abs(jump - res['psi']) > 0.4                                 # the discontinuity the SE would hide
+    json.dumps(res, allow_nan=False)
+    plug_in = rb.weighted_intercept_tmle([0, 0, 1], [.5] * 3, [.5] * 3, [0, 0, 0], delivered_shift=1,
+                                         weights=[1, 1, 0], clusters=['a', 'b', 'c'])
+    assert plug_in['inference_withheld_reason'] is None and plug_in['se_cluster_per_mmhg'] is not None
+    legacy = rb.cv_tmle_confirmation([0, 0, 1], [.5] * 3, [.5] * 3, [0, 0, 1], [0, 0, 1], delivered_shift=1,
+                                     weights=[1, 1, 0], likelihood='logistic', clusters=['a', 'b', 'c'])
+    assert legacy['status'] == 'flat' and legacy['inference_withheld_reason'] == 'flat_fluctuation_discontinuous'
+    assert legacy['se_cluster_per_mmhg'] is None and legacy['ci95_cluster_per_mmhg'] is None

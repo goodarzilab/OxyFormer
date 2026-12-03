@@ -174,15 +174,28 @@ def _interval(rec: Mapping[str, Any], se_key: str) -> tuple[float, float, float,
     silently falling back to ``Z95``. A finite ``se == 0`` is a valid zero-width interval (e.g. an
     exactly linear zero-noise shift under the ratio influence): it covers iff ``est == psi_true``
     and rejects the null iff ``est != 0``; only a negative or non-finite SE is a failure.
+    Every field is coerced with ``float`` first: a non-numeric value (``'NA'``, a dict, ...) makes
+    the record a numerical failure under ``retain_no_retry``; it never raises.
     """
     if rec.get('status') != 'ok':
         return None
-    est, se, psi = rec.get('est'), (rec.get('se') or {}).get(se_key), rec.get('psi_true')
-    crit_map = rec.get('crit') or {}
-    crit = crit_map.get(se_key) if se_key in T_INTERVAL_SE_KEYS else crit_map.get(se_key, Z95)
-    if any(v is None or not np.isfinite(v) for v in (est, se, crit, psi)) or se < 0 or crit <= 0:
+    se_map = rec.get('se') if isinstance(rec.get('se'), Mapping) else {}
+    crit_map = rec.get('crit') if isinstance(rec.get('crit'), Mapping) else {}
+    raw = (rec.get('est'), se_map.get(se_key),
+           crit_map.get(se_key) if se_key in T_INTERVAL_SE_KEYS else crit_map.get(se_key, Z95), rec.get('psi_true'))
+    values = []
+    for v in raw:
+        try:
+            value = float(v)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(value):
+            return None
+        values.append(value)
+    est, se, crit, psi = values
+    if se < 0 or crit <= 0:
         return None
-    return float(est), float(se), float(crit), float(psi)
+    return est, se, crit, psi
 
 
 def evaluate_release_gates(records: Sequence[Mapping[str, Any]], *, scenario: str, se_key: str = 'state_cr1_t',

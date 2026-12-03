@@ -1073,8 +1073,10 @@ def test_run_within_state_records_ratio_gates_tiers_and_multi_seed_nulls():
     nd = out['null_distribution']
     assert nd['n_perms'] == 3 and nd['seeds'] == [ws.NULL_SEED, ws.NULL_SEED + 1, ws.NULL_SEED + 2]
     assert nd['draws'][0] == out['results'][ws.NULL_LABEL]['one_step']['per_mmhg']
-    assert nd['observed_label'] == ws.PRIMARY_LABEL
-    observed = out['results'][ws.PRIMARY_LABEL]['one_step']['per_mmhg']
+    # The null learners are other objects than the primary's, so they are refitted on the unpermuted data.
+    assert nd['observed_label'] == 'null_learners_on_unpermuted_data' and nd['primary_label'] == ws.PRIMARY_LABEL
+    assert nd['observed_per_mmhg'] == out['results'][ws.PRIMARY_LABEL]['one_step']['per_mmhg']
+    observed = nd['null_observed_per_mmhg']
     assert nd['p_two_sided'] == pytest.approx((1 + sum(abs(d) >= abs(observed) for d in nd['draws'])) / 4)
     assert nd['sd_per_mmhg'] == pytest.approx(np.std(nd['draws'], ddof=1))
     assert out['results'][ws.NULL_LABEL]['null_distribution'] == nd
@@ -1104,3 +1106,84 @@ def test_summarize_null_draws_and_cli_production_defaults():
         ws.summarize_null_draws([], [], 0.1)
     args = ws.parse_args(['--prepared-dir', 'p', '--geography-json', 'g', '--out-dir', 'o'])
     assert args.n_null_perms == ws.N_NULL_PERMS_PRODUCTION == 20 and not args.no_align_destination
+
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate regressions (terra, astra)
+# ---------------------------------------------------------------------------
+
+def test_zero_target_weight_rows_never_count_as_a_state():
+    """terra / astra: a state with no target mass made one effective state look like two (df 1, SE = floor)."""
+    inf = ws.compute_state_cluster_inference(np.array([1.0, -1.0, 0.0]), np.array(['A', 'A', 'B']),
+                                             weights=np.array([0.5, 0.5, 0.0]), r_a=np.array([2.0, 2.0, 2.0]),
+                                             se_floor=0.1)
+    assert inf['n_states'] == 1 and inf['se_state_cr1'] is None and inf['t_crit'] is None and inf['df'] is None
+    two = ws.compute_state_cluster_inference(np.array([1.0, -1.0, 0.5, -0.5]), np.array(['A', 'A', 'B', 'B']),
+                                             weights=np.array([0.5, 0.5, 0.25, 0.0]), r_a=np.full(4, 2.0))
+    assert two['n_states'] == 2 and two['se_state'] == pytest.approx(0.5 / 4)   # scaling keeps 1 / n
+    with pytest.raises(ContractError, match='positive target weight'):
+        ws.compute_state_cluster_inference(np.zeros(2), np.array(['A', 'B']), weights=np.zeros(2))
+
+
+def test_linear_zero_noise_shift_has_exactly_zero_ratio_se_and_an_exact_suite_b_pass():
+    """astra: eif - psi - beta (s - s_bar) left float64 residue; resid = eif - beta s, then centre, is exactly 0."""
+    from oxyformer.explore import suite_b as sb
+    m = np.arange(10) < 9
+    b = 5 / 128
+    y = np.full(10, 70.0)
+    s = ws.score_within_state_estimate('linear', y, y, y + 2 * b * m, np.ones(10), np.arange(10) % 2,
+                                       np.arange(10).astype(str), {}, 1.8, moved=m, delta=2)
+    assert s['one_step']['per_mmhg'] == 5 / 128
+    for key in ('one_step', 'hajek_one_step'):
+        assert s[key]['se_cluster_per_mmhg'] == 0.0 and s[key]['se_iid_per_mmhg'] == 0.0
+    ev = sb.evaluate_release_gates([sb.suite_b_record(s, b)] * 1000, scenario='SB4_flag3_heterosked_spatial',
+                                   se_key='cluster')
+    assert ev['verdict'] == 'PASS' and ev['coverage'] == 1.0
+
+
+def test_ratio_gate_rejects_negative_ratios_and_nan_slopes_and_checks_mass_exactly():
+    """astra: negative r passed, min([1, nan]) == 1 passed, and rounding q @ r_a before - 1 failed a true 0.1."""
+    a, a_d = np.array([100.0, 110.0]), np.array([103.0, 110.0])
+    negative = ws.evaluate_ratio_gate(np.array([-0.1, 2.1]), np.array([2.1, 2.1]), a, a_d, platt_slopes=[1.0])
+    assert negative['checks']['nonnegative'] is False and not negative['passed']
+    for slopes in ([1.0, float('nan')], [float('nan'), 1.0], [1.0, float('inf')]):
+        gate = ws.evaluate_ratio_gate(np.array([0.8, 1.4]), np.array([1.4, 1.4]), a, a_d, platt_slopes=slopes)
+        assert gate['checks']['platt_slope_positive'] is False and not gate['passed']
+        assert gate['min_platt_slope'] is None and gate['n_nonfinite_platt_slopes'] == 1
+        json.dumps(gate, allow_nan=False)
+    exact = ws.evaluate_ratio_gate([0.8, 1.4], [1.4, 1.4], [100, 110], [103, 110], platt_slopes=[1])
+    assert exact['mass_error'] <= 0.10 and exact['checks']['mass'] and exact['passed']
+
+
+class _ColumnQ:
+    """Q1 predicts the centred first covariate (feature column 2); Q0 predicts zeros."""
+
+    def __init__(self, zero):
+        self.zero = zero
+
+    def fit(self, X, y):
+        return self
+
+    def predict(self, X):
+        return np.zeros(len(X)) if self.zero else X[:, 2] - X[:, 2].mean()
+
+
+def test_permutation_null_compares_draws_with_the_same_estimator_on_unpermuted_data():
+    """astra: with Y == 0 the Q0 null is 0 on every draw and on the unpermuted data, so p = 1 (not 1/21)."""
+    base = synthetic_inputs(n_states=3, counties_per_state=8, tracts=6, seed=3)
+    data = ws.WithinStateInputs(ids=base.ids, a=base.a, y=np.zeros(len(base.ids)), X=np.nan_to_num(base.X),
+                                counties=base.counties, states=base.states, target=base.target, moved=base.moved)
+    q1, q0 = ws.QLearner('Q1', lambda s: _ColumnQ(False), 0), ws.QLearner('Q0', lambda s: _ColumnQ(True), 0)
+    g = logistic_g('A7-g')
+    out = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q1], g_learners=[g],
+                              combos=[(ws.PRIMARY_LABEL, 'Q1', 'A7-g')], null_learners=([q0], [g]), n_null_perms=20)
+    nd = out['null_distribution']
+    assert nd['draws'] == [0.0] * 20 and nd['null_observed_per_mmhg'] == 0.0
+    assert nd['p_two_sided'] == 1.0 and nd['observed_label'] == 'null_learners_on_unpermuted_data'
+    assert abs(nd['observed_per_mmhg']) > 0                             # the primary Q1 estimate is not the comparator
+    # Identical learner objects: the combination's own unpermuted value is reused (no extra fit).
+    same = ws.run_within_state(data, delta=2.0, county_locs={}, q_learners=[q0], g_learners=[g],
+                               combos=[(ws.PRIMARY_LABEL, 'Q0', 'A7-g')], null_learners=([q0], [g]), n_null_perms=2)
+    assert same['null_distribution']['observed_label'] == f'combo:{ws.PRIMARY_LABEL}'
+    assert same['null_distribution']['null_observed_per_mmhg'] == same['null_distribution']['observed_per_mmhg']

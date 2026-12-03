@@ -185,7 +185,9 @@ def cv_tmle_confirmation(
     fixed (implicit differentiation of the targeting moment), not ``fit_fluctuation``'s
     plug-in EIF: ``score = (mu_d* - Y) + kappa_r r_a (Y - mu_a*)`` with
     ``kappa_r = sum q r_d mu_d*' / sum q r_a^2 mu_a*'`` (``mu' = 1`` identity, ``mu (1 - mu)``
-    logistic; identity gives ``kappa_r = 1 + kappa``), reported as ``linearisation_factor``.
+    logistic; identity gives ``kappa_r = 1 + kappa``), reported as ``linearisation_factor``. A flat
+    fluctuation (no positive-weight row has ``r_a > 0``) with some ``r_a > 0`` row is discontinuous
+    in the weights, so its inference is withheld as ``'flat_fluctuation_discontinuous'``.
     The per-mmHg influence is ``u = q (score - beta s) / s_bar`` (see the module notes; without
     ``row_shifts`` it is ``q (score - value) / delivered_shift``). ``clusters`` give
     ``U_g = sum_{i in g} u_i`` cluster SEs; when ``kappa_r`` is infinite (a logistic boundary
@@ -215,7 +217,7 @@ def cv_tmle_confirmation(
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
     kappa_r, scores = _cv_tmle_linearisation(fluct, target_a, target_d, r_a, r_d, y, q, likelihood)
-    withheld = None if np.isfinite(kappa_r) else 'infinite_boundary_derivative'
+    withheld = (None if np.isfinite(kappa_r) else 'infinite_boundary_derivative') or _flat_discontinuity(fluct, r_a)
     se = ci = g_eff = s_max = state_cr1 = None
     if withheld is None:                       # an infinite derivative leaves no valid linearisation-based SE
         centred = np.zeros(n)                                     # zero-weight rows carry no influence
@@ -329,8 +331,11 @@ def weighted_intercept_tmle(
     fluct = fit_weighted_intercept(mu_a, mu_d, r_a, y, q, likelihood, clip=clip_eps)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
-    u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
-    se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
+    withheld = _flat_discontinuity(fluct, r_a)
+    se = ci = g_eff = s_max = state_cr1 = None
+    if withheld is None:
+        u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar
+        se, ci, g_eff, s_max, state_cr1 = _targeted_inference(u, beta, q, r_a, clusters, states)
     diff = beta - beta_one
     riesz = riesz_diagnostics(r_a, _vector(r_d, 'r_d', n), q) if r_d is not None else {}
     return dict(estimator=f'weighted_intercept_{likelihood}_tmle', diagnostic_only=False,
@@ -342,7 +347,18 @@ def weighted_intercept_tmle(
                 moment=float(fluct.moment), score_gap=float(fluct.score_gap), iterations=int(fluct.iterations),
                 status=fluct.status, n_clipped_mu_a=n_clip_a, n_clipped_mu_d=n_clip_d,
                 se_cluster_per_mmhg=se, ci95_cluster_per_mmhg=ci, g_eff_cluster=g_eff, s_max_cluster=s_max,
-                state_cr1=state_cr1)
+                state_cr1=state_cr1, inference_withheld_reason=withheld)
+
+
+def _flat_discontinuity(fluct: Any, r_a: np.ndarray) -> str | None:
+    """``'flat_fluctuation_discontinuous'`` when no positive-weight row has ``r_a > 0`` but some row does.
+
+    The fluctuation is then flat (``eps = 0``), yet giving that zero-weight row any weight
+    makes the score equation solvable and moves the contrast by a finite jump, so no
+    linearisation-based SE or interval is valid. With ``r_a == 0`` everywhere the estimator is
+    the plug-in for every weighting and its influence stands.
+    """
+    return 'flat_fluctuation_discontinuous' if fluct.status == 'flat' and bool(np.any(r_a > 0)) else None
 
 
 def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: float, weights: Any = None,

@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib import import_module, metadata
 import json
+from fractions import Fraction
 from math import floor
 import os
 from pathlib import Path
@@ -887,12 +888,26 @@ def compute_state_cluster_inference(eif_centered: np.ndarray, states: np.ndarray
     cluster/Conley SE of the same influence function as ``se_floor``. With fewer than two
     states the state variance is degenerate: ``se_state_cr1`` and ``t_crit`` are ``None``.
     A zero state variance with at least two states gives ``se_state_cr1 = max(0, se_floor)``.
+
+    Only rows with positive target weight count: with ``weights``, rows of weight 0 are
+    dropped *before* the states are counted, so a state holding no target mass can never turn
+    one effective state into two (``se_state`` keeps the caller's ``1 / n`` scaling).
     """
     eif_centered = np.asarray(eif_centered, dtype=np.float64)
     states = np.asarray(states).astype(str)
     n = len(eif_centered)
     require(n > 0 and states.shape == (n,), 'state inference inputs are misaligned')
     require(se_floor is None or (np.isfinite(se_floor) and se_floor >= 0), 'se_floor must be finite and >= 0')
+    if weights is not None:
+        weights = np.asarray(weights, dtype=np.float64)
+        require(weights.shape == (n,), 'state inference weights are misaligned')
+        active = weights > 0
+        require(bool(active.any()), 'state inference needs a positive target weight')
+        eif_centered, states, weights = eif_centered[active], states[active], weights[active]
+        if r_a is not None:
+            r_a = np.asarray(r_a, dtype=np.float64)
+            require(r_a.shape == (n,), 'state inference ratios are misaligned')
+            r_a = r_a[active]
     _, inverse = np.unique(states, return_inverse=True)
     U = np.bincount(inverse.reshape(-1), weights=eif_centered)
     G, D = int(len(U)), float(np.sum(U ** 2))
@@ -987,15 +1002,17 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
     cross-fitted ratios ``r_a`` (factual) and ``r_d`` (at the shifted point) and the
     per-outer-fold Platt slopes; never ``Y``. With ``q`` the normalised target weights:
 
-    * ``platt_slope_positive``: every outer-fold Platt slope ``> 0`` (an inverted origin
-      classifier fails);
-    * ``mass``: ``|E_q[r_a] - 1| <= 0.10``;
+    * ``nonnegative``: every ``r_a`` and ``r_d`` is ``>= 0`` (a density ratio cannot be negative);
+    * ``platt_slope_positive``: every outer-fold Platt slope is finite and ``> 0`` (an inverted
+      origin classifier fails; a NaN slope fails wherever it sits, which ``min`` would miss);
+    * ``mass``: ``|E_q[r_a] - 1| <= 0.10``, with ``E_q[r_a - 1]`` summed in exact rational
+      arithmetic so rounding ``E_q[r_a]`` before subtracting 1 cannot flip the check;
     * ``centered_shift_balance``: ``|E_q[(r_a - 1)(A - E_q[A])] / E_q[d(A, X) - A] - 1| <= 0.20``
       (the reweighted mean exposure moves by the delivered shift);
     * ``nu2_orth_positive``: ``nu2_orth = E_q[2 (r_d - r_a) - (r_a - 1)^2] = -1 - uLSIF > 0``,
       i.e. the learner strictly beats the constant ``r == 1`` in held-out Riesz loss.
 
-    ``passed`` requires all four. Reported but never gating: ``kappa = E_q[r_d] / E_q[r_a^2]
+    ``passed`` requires all five. Reported but never gating: ``kappa = E_q[r_d] / E_q[r_a^2]
     - 1`` with the flag ``abs_kappa_within_cap`` (``|kappa| <= 0.25``), ``uLSIF``, and the
     lower/upper tail balance at ``min(A) + 4`` / ``+ 2`` and ``max(A) - 4`` / ``- 2`` mmHg
     (``fraction_reproduced`` is the ratio's tail-mass change over the shift's).
@@ -1008,7 +1025,19 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
             'ratio gate inputs must be finite')
     q = _normalised_target_weights(weights, n)
     slopes = [float(s) for s in platt_slopes]
+    slopes_ok = bool(slopes) and all(np.isfinite(s) and s > float(thresholds['min_platt_slope']) for s in slopes)
     mean_r = float(q @ r_a)
+    max_mass = float(thresholds['max_mass_error'])
+    mass_float = abs(float(q @ (r_a - 1.0)))
+    # Float64 dot-product error bound; only inside it is E_q[r_a - 1] summed in exact rational arithmetic.
+    bound = 4.0 * (n + 2) * np.finfo(np.float64).eps * (1.0 + float(q @ np.abs(r_a - 1.0)))
+    if abs(mass_float - max_mass) > bound:
+        mass_error, mass_ok = mass_float, mass_float <= max_mass
+    else:
+        raw = np.ones(n) if weights is None else np.asarray(weights, dtype=np.float64)
+        exact = abs(sum((Fraction(float(wi)) * (Fraction(float(ri)) - 1) for wi, ri in zip(raw, r_a)), Fraction(0))
+                    / sum(map(Fraction, raw.tolist()), Fraction(0)))
+        mass_error, mass_ok = float(exact), exact <= Fraction(max_mass)
     a_bar = float(q @ a)
     delivered = float(q @ (a_d - a))
     centered = float(q @ ((r_a - 1.0) * (a - a_bar)))
@@ -1017,8 +1046,9 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
     riesz = riesz_diagnostics(r_a, r_d, q)
     t = dict(thresholds)
     checks = dict(
-        platt_slope_positive=bool(slopes) and min(slopes) > t['min_platt_slope'],
-        mass=abs(mean_r - 1.0) <= t['max_mass_error'],
+        nonnegative=bool((r_a >= 0).all() and (r_d >= 0).all()),
+        platt_slope_positive=slopes_ok,
+        mass=bool(mass_ok),
         centered_shift_balance=balance_error is not None and balance_error <= t['max_shift_balance_error'],
         nu2_orth_positive=riesz['nu2_orth'] > t['min_nu2_orth'])
     lo, hi = float(a.min()), float(a.max())
@@ -1027,9 +1057,11 @@ def evaluate_ratio_gate(r_a: np.ndarray, r_d: np.ndarray, a: np.ndarray, a_shift
         tails[f'lower_min_plus_{offset:g}mmHg'] = _tail_balance(a, a_d, r_a, q, lo + offset, lower=True)
         tails[f'upper_max_minus_{offset:g}mmHg'] = _tail_balance(a, a_d, r_a, q, hi - offset, lower=False)
     return dict(learner=learner, outcome_blind=True, passed=bool(all(checks.values())),
-                checks={k: bool(v) for k, v in checks.items()}, n=n, n_folds=len(slopes), platt_slopes=slopes,
-                min_platt_slope=min(slopes) if slopes else None, weighted_mean_r_a=mean_r,
-                mass_error=abs(mean_r - 1.0), delivered_shift_q=delivered, centered_shift_moment=centered,
+                checks={k: bool(v) for k, v in checks.items()}, n=n, n_folds=len(slopes),
+                platt_slopes=[s if np.isfinite(s) else None for s in slopes],
+                min_platt_slope=min(slopes) if slopes and all(np.isfinite(s) for s in slopes) else None,
+                n_nonfinite_platt_slopes=int(sum(not np.isfinite(s) for s in slopes)), weighted_mean_r_a=mean_r,
+                mass_error=mass_error, delivered_shift_q=delivered, centered_shift_moment=centered,
                 shift_balance_ratio=balance_ratio, shift_balance_error=balance_error, **riesz,
                 abs_kappa_within_cap=None if riesz['abs_kappa'] is None
                 else bool(riesz['abs_kappa'] <= t['kappa_flag_cap']),
@@ -1060,12 +1092,16 @@ def select_g_learner(gates: Mapping[str, Mapping[str, Any]], *,
 
 
 def summarize_null_draws(draws: Sequence[float], seeds: Sequence[int], observed: float | None,
-                         observed_label: str | None = None) -> dict:
+                         observed_label: str | None = None, *, primary_observed: float | None = None,
+                         primary_label: str | None = None) -> dict:
     """Permutation reference distribution of null per-mmHg estimates (one per seed).
 
-    ``p_two_sided = (1 + #{|draw| >= |observed|}) / (1 + B)`` (``None`` without an observed
-    estimate); ``sd_per_mmhg`` uses ``ddof=1`` and is ``None`` for a single draw, which is a
-    falsification check, not a reference distribution.
+    ``observed`` must be the *same estimator* (the null learners) on the unpermuted data:
+    ``p_two_sided = (1 + #{|draw| >= |observed|}) / (1 + B)`` (``None`` without it) and it is
+    reported as ``null_observed_per_mmhg``. ``primary_observed`` (the primary combination, which
+    may use other learners, ensemble sizes or seeds) is reported as ``observed_per_mmhg`` for
+    reference only and never enters the p-value. ``sd_per_mmhg`` uses ``ddof=1`` and is ``None``
+    for a single draw, which is a falsification check, not a reference distribution.
     """
     d = np.asarray(draws, dtype=np.float64)
     require(len(d) > 0 and len(d) == len(seeds) and np.isfinite(d).all(), 'null draws are empty or nonfinite')
@@ -1074,8 +1110,9 @@ def summarize_null_draws(draws: Sequence[float], seeds: Sequence[int], observed:
         p = float((1 + int(np.sum(np.abs(d) >= abs(float(observed))))) / (1 + len(d)))
     return dict(n_perms=int(len(d)), mean_per_mmhg=float(d.mean()),
                 sd_per_mmhg=float(d.std(ddof=1)) if len(d) > 1 else None, p_two_sided=p,
-                observed_per_mmhg=None if observed is None else float(observed), observed_label=observed_label,
-                draws=[float(v) for v in d], seeds=[int(s) for s in seeds])
+                null_observed_per_mmhg=None if observed is None else float(observed), observed_label=observed_label,
+                observed_per_mmhg=None if primary_observed is None else float(primary_observed),
+                primary_label=primary_label, draws=[float(v) for v in d], seeds=[int(s) for s in seeds])
 
 
 def _landing_ess(r_a: np.ndarray) -> tuple[float, float]:
@@ -1145,7 +1182,10 @@ def score_within_state_estimate(
     eif = plugin + correction
     psi = float(np.mean(eif))
     beta = psi / s_bar
-    u_ratio = (eif - psi - beta * (shift_per_row - s_bar)) / s_bar
+    # Uncentred ratio residual first, centred second: when phi == beta s identically it is exactly 0.0,
+    # where eif - psi - beta (s - s_bar) leaves float64 cancellation residue.
+    resid = eif - beta * shift_per_row
+    u_ratio = (resid - float(np.mean(resid))) / s_bar
     inf = compute_conley_inference(u_ratio, counties, county_locs)
     inf_fixed = compute_conley_inference(eif - psi, counties, county_locs)
     # Hajek: psi = mean(plugin) + mean(r e) / mean(r) - mean(e), e = y - mu_a. Its influence
@@ -1157,7 +1197,8 @@ def score_within_state_estimate(
     beta_hajek = psi_hajek / s_bar
     eif_hajek = plugin + (r_a / mean_r) * (residual - c_hajek) - residual
     eif_hajek_c = eif_hajek - np.mean(eif_hajek)
-    u_ratio_hajek = (eif_hajek_c - beta_hajek * (shift_per_row - s_bar)) / s_bar
+    resid_hajek = (eif_hajek + c_hajek) - beta_hajek * shift_per_row        # mean(eif_hajek) = psi_hajek - c
+    u_ratio_hajek = (resid_hajek - float(np.mean(resid_hajek))) / s_bar
     inf_hajek = compute_conley_inference(u_ratio_hajek, counties, county_locs)
     inf_hajek_fixed = compute_conley_inference(eif_hajek_c, counties, county_locs)
     residual_sq = (y - mu_a) ** 2
@@ -1185,7 +1226,8 @@ def score_within_state_estimate(
                 se_c = se_100 = per_stratum = None
                 if stratum_shift > 0:
                     b = est / stratum_shift
-                    u_f = (eif[m] - est - b * (shift_per_row[m] - stratum_shift)) / stratum_shift
+                    resid_f = eif[m] - b * shift_per_row[m]
+                    u_f = (resid_f - float(np.mean(resid_f))) / stratum_shift
                     inf_f = compute_conley_inference(u_f, counties[m], county_locs)
                     se_c, se_100, per_stratum = inf_f['se_cluster'], inf_f['se_spatial_100km'], b
                 strata[f'flag_{flag}'] = dict(n=int(m.sum()), delivered_shift_mmhg=stratum_shift,
@@ -1308,7 +1350,11 @@ def run_within_state(
     Nulls. Each of ``n_null_perms`` draws permutes A within state with seed
     ``null_seed + k`` (moved fixed), reuses the outer folds and scores the null's first Q
     with its first g. Draw 0 is reported in full as ``NULL_LABEL``; ``null_distribution``
-    (:func:`summarize_null_draws`) compares all draws with the primary estimate. The
+    (:func:`summarize_null_draws`) compares all draws with the *same* null estimator on the
+    unpermuted data (``null_observed_per_mmhg``): the primary combination's value is reused only
+    when a combination uses the identical null learner objects (same config and seeds),
+    otherwise the null learners are cross-fitted once more on the unpermuted data. The primary
+    estimate is reported beside it (``observed_per_mmhg``) but never enters the p-value. The
     default ``n_null_perms=1`` keeps offline tests fast; production runners pass
     ``N_NULL_PERMS_PRODUCTION`` (20).
 
@@ -1374,8 +1420,20 @@ def run_within_state(
                     inference_tier=INFERENCE_TIERS[0] if null_gate['passed'] else INFERENCE_TIERS[1])
                 results[NULL_LABEL] = score_k
         reference = PRIMARY_LABEL if PRIMARY_LABEL in results else (combos[0][0] if combos else None)
-        observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
-        null_distribution = summarize_null_draws(draws, seeds, observed, reference)
+        primary_observed = results[reference]['one_step']['per_mmhg'] if reference is not None else None
+        q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}
+        same = next((label for label, q, g in combos if q_of.get(q) == nq[0] and g_of.get(g) == ng[0]), None)
+        if same is not None:                      # identical estimator objects: its unpermuted value is known
+            null_observed, source = results[same]['one_step']['per_mmhg'], f'combo:{same}'
+        else:                                     # the null estimator itself on the unpermuted data
+            fit_0 = fit_cross_fitted_within_state(data, splits, delta=delta, q_learners=nq[:1], g_learners=ng[:1],
+                                                  all_states=all_states, log=log)
+            null_observed = score_within_state_estimate(
+                NULL_LABEL, y_t, fit_0.mu_a[qn], fit_0.mu_d[qn], fit_0.r_a[gn], fit_0.fold_ids, c_t, county_locs,
+                delivered, flags, moved=data.moved[target], delta=delta, states=s_t)['one_step']['per_mmhg']
+            source = 'null_learners_on_unpermuted_data'
+        null_distribution = summarize_null_draws(draws, seeds, null_observed, source,
+                                                 primary_observed=primary_observed, primary_label=reference)
         results[NULL_LABEL]['null_distribution'] = null_distribution
     return dict(results=results, fits=fits, null=null, n_targets=n_t, n_movers=n_m, delivered_shift=delivered,
                 null_delivered_shift=null_delivered, folds=fits.folds, platt=fits.platt, ratio_gates=gates,
@@ -1534,9 +1592,10 @@ def _readout(payload: dict, wall_seconds: float) -> str:
     nd = payload.get('null_distribution')
     if nd:
         lines += ['', f'Permutation null: {nd["n_perms"]} draw(s), mean {nd["mean_per_mmhg"]:+.4f}, SD '
-                      f'{_fmt(nd["sd_per_mmhg"])} y/mmHg, two-sided p {_fmt(nd["p_two_sided"], ".3f")} for '
-                      f'`{nd["observed_label"]}`' + (' (a single draw is a falsification check, not a reference '
-                                                     'distribution).' if nd['n_perms'] < 2 else '.')]
+                      f'{_fmt(nd["sd_per_mmhg"])} y/mmHg, two-sided p {_fmt(nd["p_two_sided"], ".3f")} against the '
+                      f'null estimator on unpermuted A ({_fmt(nd["null_observed_per_mmhg"], "+.4f")}; '
+                      f'`{nd["observed_label"]}`)' + (' (a single draw is a falsification check, not a reference '
+                                                      'distribution).' if nd['n_perms'] < 2 else '.')]
     return '\n'.join(lines) + '\n'
 
 

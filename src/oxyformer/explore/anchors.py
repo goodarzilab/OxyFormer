@@ -1773,59 +1773,138 @@ def fit_weighted_platt_calibrated_origin(
     return (*(_platt_odds(platt, raw) for raw in raw_evals), diag)
 
 
-def _pps_inclusion(w: np.ndarray, budget: int) -> np.ndarray:
-    """``pi_i = min(1, c w_i)`` with ``sum pi = budget`` over the positive entries (iterative saturation).
+def _dyadic_integers(w: Any) -> list[int]:
+    """Nonnegative float64 weights as integers on one common dyadic scale (exactly ``w_i = W_i / 2^E``)."""
+    ratios = [float(x).as_integer_ratio() for x in np.asarray(w, dtype=np.float64).tolist()]
+    exps = [d.bit_length() - 1 for _, d in ratios]          # every float64 denominator is a power of two
+    top = max(exps, default=0)
+    return [n << (top - e) for (n, _), e in zip(ratios, exps)]
 
-    Saturation is decided in exact rational arithmetic (``fractions.Fraction`` converts each
-    float64 weight exactly): with ``k`` slots left and free mass ``S``, a free row saturates iff
-    ``k w_i > S``, i.e. ``(k - 1) w_i > sum_{j != i} w_j``. Fewer than ``k`` rows can satisfy that in
-    one round, so while more free rows than slots remain at least one slot stays free and every
-    positive row ends with ``0 < pi_i <= 1``; float64 rounding of ``k w_i / S`` to 1.0 (e.g.
-    weights ``[1e-20, 1, 1, 1]`` with 3 slots) can never exhaust the slots and zero a row. A
-    budget of at least the number of positive rows gives every one of them ``pi = 1``.
+
+def _pps_int(W: Sequence[int], budget: int) -> tuple[list[int], int]:
+    """Exact ``pi_i = min(1, c W_i)`` with ``sum pi = budget`` as integer numerators over one denominator.
+
+    Returns ``(P, D)`` with ``pi_i = P_i / D``. Saturation is decided on integers: with ``k``
+    slots left and free mass ``S`` a free row saturates iff ``k W_i > S`` (i.e.
+    ``(k - 1) W_i > sum_{j != i} W_j``); fewer than ``k`` rows pass per round, so while free rows
+    outnumber slots a slot always remains and every positive row ends with ``0 < pi_i <= 1``.
+    A budget of at least the number of positive rows gives each of them ``pi = 1``.
     """
-    w = np.asarray(w, dtype=np.float64)
-    pi = np.zeros(len(w))
-    free = np.flatnonzero(w > 0)
     _check(float(budget) == int(budget), 'the PPS budget must be a whole number of slots')
+    P = [0] * len(W)
+    free = [i for i, x in enumerate(W) if x > 0]
     k = min(int(budget), len(free))
     if k <= 0:
-        return pi
+        return P, 1
     if k == len(free):
-        pi[free] = 1.0
-        return pi
+        for i in free:
+            P[i] = 1
+        return P, 1
+    saturated: list[int] = []
     while True:
-        exact = sum(map(Fraction, w[free].tolist()), Fraction(0))
-        near = free[k * w[free] >= float(exact) * (1.0 - 1e-9)]          # float prefilter; the test is exact
-        saturate = [i for i in near.tolist() if k * Fraction(float(w[i])) > exact]
-        if not saturate:
+        S = sum(W[i] for i in free)
+        newly = [i for i in free if k * W[i] > S]
+        if not newly:
             break
-        pi[saturate] = 1.0
-        free = np.setdiff1d(free, saturate)
-        k -= len(saturate)
-    pi[free] = np.minimum(k * w[free] / math.fsum(w[free].tolist()), 1.0)
-    return pi
+        saturated += newly
+        drop = set(newly)
+        free = [i for i in free if i not in drop]
+        k -= len(newly)
+    for i in saturated:
+        P[i] = S
+    for i in free:
+        P[i] = k * W[i]
+    return P, S
+
+
+def _pps_inclusion_exact(weights: Any, budget: int) -> list[Fraction]:
+    """Exact rational inclusion probabilities ``min(1, c w_i)`` summing exactly to ``budget``."""
+    P, D = _pps_int(_dyadic_integers(weights), budget)
+    return [Fraction(p, D) for p in P]
+
+
+def _pps_inclusion(w: np.ndarray, budget: int) -> np.ndarray:
+    """Float64 view of :func:`_pps_inclusion_exact` (every decision is taken in exact arithmetic)."""
+    P, D = _pps_int(_dyadic_integers(w), budget)
+    return np.asarray([p / D for p in P], dtype=np.float64)
 
 
 def _hash(salt: str, key: Any) -> str:
     return sha256(f'{salt}:{key}'.encode()).hexdigest()
 
 
-def _integer_quotas(masses: np.ndarray, sizes: np.ndarray, total: int, tie: np.ndarray) -> np.ndarray:
+class _LazyUniform:
+    """A uniform ``u`` in ``[0, 1)`` read lazily as the bit stream ``SHA256(salt:systematic-start:c)``, c = 0, 1, ...
+
+    Only as many 256-bit chunks are read as a comparison needs: ``u`` is known to lie in the dyadic
+    interval ``[U / 2^B, (U + 1) / 2^B)``, and :meth:`below` extends ``B`` only while the target lies
+    inside it. Under a uniform bit stream ``P(u < t) = t`` exactly for every rational ``t``, with no
+    52-bit quantisation of the start.
+    """
+
+    def __init__(self, salt: str) -> None:
+        self._salt, self._value, self._bits = salt, 0, 0
+        self._extend()
+
+    def _extend(self) -> None:
+        digest = sha256(f'{self._salt}:systematic-start:{self._bits // 256}'.encode()).digest()
+        self._value = (self._value << 256) | int.from_bytes(digest, 'big')
+        self._bits += 256
+
+    def below(self, num: int, den: int) -> bool:
+        """``u < num / den`` (``den > 0``)."""
+        if num <= 0:
+            return False
+        if num >= den:
+            return True
+        while True:
+            scaled = num << self._bits
+            if (self._value + 1) * den <= scaled:
+                return True
+            if self._value * den >= scaled:
+                return False
+            self._extend()
+
+
+def _systematic_draw(order: Sequence[int], P: Sequence[int], D: int, n_draw: int, salt: str) -> list[int]:
+    """Systematic sampling on exact cumulative sums: point ``u + j`` takes the row whose interval holds it.
+
+    ``P[i] / D`` are the inclusion probabilities, each in ``(0, 1]`` on the frame ``order``, with
+    ``sum = n_draw``. Intervals ``[cum_{t-1}, cum_t)`` have positive length at most 1, so the
+    ``n_draw`` points (spaced exactly 1 apart) land in ``n_draw`` distinct rows: no duplicate, no
+    zero-width interval, and each row is drawn with probability exactly ``P[i] / D``.
+    """
+    u = _LazyUniform(salt)
+    picks: list[int] = []
+    pos, cum = 0, P[order[0]]
+    for j in range(n_draw):
+        offset = j * D
+        while not u.below(cum - offset, D):           # u + j >= cum_pos / D: the point lies further on
+            pos += 1
+            cum += P[order[pos]]
+        picks.append(order[pos])
+        if j + 1 < n_draw:                            # the next point is past this interval (length <= 1)
+            pos += 1
+            cum += P[order[pos]]
+    return picks
+
+
+def _integer_quotas(masses: Sequence[int], sizes: Sequence[int], total: int, tie: Sequence[str]) -> list[int]:
     """Integer slots ``1 <= k_g <= sizes_g`` with ``sum k_g = total``, nearest to ``total * masses / sum masses``.
 
-    Floors of the proportional targets, clipped to the bounds, are then raised (largest remainder
-    first) or lowered (smallest remainder first) one slot at a time; ``tie`` breaks equal
+    Floors of the exact proportional targets, clipped to the bounds, are raised (largest
+    remainder first) or lowered (smallest remainder first) one slot at a time; ``tie`` breaks equal
     remainders. Requires ``len(masses) <= total <= sum(sizes)``.
     """
-    target = total * masses / masses.sum()
-    k = np.clip(np.floor(target), 1, sizes).astype(np.int64)
-    while k.sum() < total:
-        room = np.flatnonzero(k < sizes)
-        k[room[np.lexsort((tie[room], -(target[room] - k[room])))[0]]] += 1
-    while k.sum() > total:
-        spare = np.flatnonzero(k > 1)
-        k[spare[np.lexsort((tie[spare], target[spare] - k[spare]))[0]]] -= 1
+    M = sum(masses)
+    target = [Fraction(total * m, M) for m in masses]
+    k = [min(max(int(t), 1), s) for t, s in zip(target, sizes)]
+    while sum(k) < total:
+        g = min((g for g in range(len(k)) if k[g] < sizes[g]), key=lambda g: (-(target[g] - k[g]), tie[g]))
+        k[g] += 1
+    while sum(k) > total:
+        g = min((g for g in range(len(k)) if k[g] > 1), key=lambda g: (target[g] - k[g], tie[g]))
+        k[g] -= 1
     return k
 
 
@@ -1833,32 +1912,33 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
                                          min_groups: int = 0, with_design: bool = False) -> tuple[Any, ...]:
     """Deterministic systematic PPS sample of ``cap`` rows with exact, positive inclusion probabilities ``pi``.
 
-    Outcome-blind: reads ids, target weights and (optionally) cluster labels only. Rows are
-    drawn by one systematic pass, from a start in ``[0, 1)`` that is a hash of ``salt``, over a
-    frame ordered by ``sha256(salt:...)`` keys; each row is drawn at most once, the draw is
-    reproducible, and under the random start every row's inclusion probability is exactly its
-    ``pi``, so ``w_i / pi_i`` are exact Horvitz-Thompson weights. ``pi`` itself depends only on
-    the weights and clusters (ties use unsalted label hashes), never on the salt, and every
-    positive-weight row has ``pi_i > 0``.
+    Outcome-blind: reads ids, target weights and (optionally) cluster labels only. Every
+    probability is an exact rational (float64 weights are converted exactly to integers on one
+    dyadic scale): saturation, cluster masses, conditional within-cluster probabilities and the
+    cumulative sums of the systematic draw are all computed exactly. Rows are drawn by one
+    systematic pass over a frame ordered by ``sha256(salt:...)`` keys, from a start ``u`` read as a
+    lazy SHA-256 bit stream (:class:`_LazyUniform`), so each of the ``cap`` points lands in a
+    distinct row, the draw is reproducible, and under a uniform bit stream every row's inclusion
+    probability is exactly its ``pi`` (exact Horvitz-Thompson weights ``w_i / pi_i``). ``pi``
+    depends only on the weights and clusters (ties use unsalted label hashes), never on the salt,
+    and every positive-weight row has ``pi_i > 0`` (its float64 view is returned).
 
-    Without ``groups``: ``pi_i = min(1, c w_i)`` with ``sum pi = cap`` (iterative saturation),
-    frame ordered by row hash.
+    Without ``groups``: ``pi_i = min(1, c w_i)`` with ``sum pi = cap``, frame ordered by row hash.
 
-    With ``groups`` the frame is cluster-ordered, so a cluster with ``Pi_g = sum_{i in g} pi_i >= 1``
-    always keeps a row. With ``min_groups = k`` (active when the positive rows span ``G >= k``
-    clusters and ``cap >= k``) the design guarantees ``k`` distinct clusters (audit C8 review):
+    With ``groups`` the frame is cluster-ordered, so a cluster with exact mass
+    ``sum_{i in g} pi_i >= 1`` always keeps a row. With ``min_groups = k`` (active when the
+    positive rows span ``G >= k`` clusters and ``cap >= k``) the design guarantees ``k`` distinct
+    clusters; a cluster counts as guaranteed only if its exact mass is at least 1:
 
-    * ordinary PPS when at least ``k`` clusters already have ``Pi_g >= 1``;
+    * ordinary PPS when at least ``k`` clusters are guaranteed;
     * ``cap == k`` (case A): cluster-level PPS of size ``k`` over all ``G`` clusters,
-      ``pi_g = min(1, c W_g)`` (``0 < pi_g <= 1``), and one row within each drawn cluster by
-      ``w_i / W_g``: ``pi_i = pi_g w_i / W_g``; each cluster block has mass ``<= 1``, so exactly ``k``
-      distinct clusters are drawn;
-    * ``cap > k`` (case B): two fixed strata. Stratum 1 holds the ``k`` largest-weight clusters
-      with ``cap_1 = min(cap - 1, max(k, round(cap W_1 / W)))`` slots (all ``cap`` when ``G == k``),
+      ``pi_g = min(1, c W_g)``, and one row within each drawn cluster with exact conditional
+      probability ``w_i / W_g`` (computed first, so it never underflows): ``pi_i = pi_g w_i / W_g``;
+    * ``cap > k`` (case B): stratum 1 holds the ``k`` largest-weight clusters with
+      ``cap_1 = min(cap - 1, max(k, round(cap W_1 / W)))`` slots (all ``cap`` when ``G == k``),
       clamped to what the strata can hold, split into integer quotas ``1 <= k_g <= n_g`` near
-      ``cap_1 W_g / W_1`` and drawn by within-cluster PPS (``sum_{i in g} pi_i = k_g``, so each
-      cluster block keeps exactly ``k_g`` rows); stratum 2 (the other clusters) gets the remaining
-      ``cap_2 = cap - cap_1 >= 1`` slots by PPS ``min(1, c w_i)`` across its rows.
+      ``cap_1 W_g / W_1`` and drawn by within-cluster PPS; stratum 2 (the other clusters) gets the
+      remaining ``cap_2 = cap - cap_1 >= 1`` slots by PPS across its rows.
 
     Returns the sorted kept positions and ``pi`` for every row, plus a design summary when
     ``with_design``.
@@ -1869,11 +1949,12 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     _check(w.shape == ids.shape and np.isfinite(w).all() and (w >= 0).all(), 'PPS weights are invalid')
     positive = w > 0
     _check(int(positive.sum()) >= cap, 'fewer positive-weight rows than the cap')
+    W = _dyadic_integers(w)
     row_hash = np.asarray([_hash(salt, oid) for oid in ids.tolist()])
     rows = np.flatnonzero(positive)
     k, design, n_stratum1 = 0, 'pps', 0
     if groups is None:
-        pi = _pps_inclusion(w, cap)
+        P, D = _pps_int(W, cap)
         order = rows[np.argsort(row_hash[rows], kind='stable')]
     else:
         labels = np.asarray(groups).astype(str)
@@ -1881,51 +1962,61 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
         names, codes = np.unique(labels, return_inverse=True)
         codes = codes.reshape(-1)
         frame_key = np.asarray([_hash(salt, f'group:{g}') for g in names.tolist()])
-        tie = np.asarray([sha256(f'group:{g}'.encode()).hexdigest() for g in names.tolist()])   # salt-free
-        totals = np.bincount(codes[positive], weights=w[positive], minlength=len(names))
-        sizes = np.bincount(codes[positive], minlength=len(names))
-        present = np.flatnonzero(totals > 0)
+        tie = [sha256(f'group:{g}'.encode()).hexdigest() for g in names.tolist()]     # salt-free
+        members: list[list[int]] = [[] for _ in names]
+        for i in rows.tolist():
+            members[codes[i]].append(i)
+        totals = [sum(W[i] for i in m) for m in members]
+        present = [g for g in range(len(names)) if totals[g] > 0]
         k = int(min_groups) if len(present) >= int(min_groups) and cap >= int(min_groups) else 0
-        pi = _pps_inclusion(w, cap)
+        P, D = _pps_int(W, cap)
         stratum = np.zeros(len(names), dtype=np.int64)
-        if k and int((np.bincount(codes, weights=pi, minlength=len(names)) >= 1.0 - 1e-9).sum()) < k:
-            if cap == k:                                      # case A: cluster-level PPS, one row per drawn cluster
+        guaranteed = sum(sum(P[i] for i in members[g]) >= D for g in present)        # exact mass >= 1
+        if k and guaranteed < k:
+            exact: dict[int, Fraction] = {}
+            if cap == k:                                  # case A: cluster-level PPS, one row per drawn cluster
                 design = 'cluster_pps'
-                pi_g = _pps_inclusion(totals, k)
-                pi = np.where(positive, pi_g[codes] * w / np.where(totals[codes] > 0, totals[codes], 1.0), 0.0)
-            else:                                             # case B: k largest clusters with quotas + the rest
+                Pg, Dg = _pps_int([totals[g] for g in present], k)
+                for g, pg in zip(present, Pg):
+                    pi_g = Fraction(pg, Dg)
+                    for i in members[g]:
+                        exact[i] = Fraction(W[i], totals[g]) * pi_g      # conditional first: no underflow
+            else:                                         # case B: k largest clusters with quotas + the rest
                 design = 'stratified_floor'
-                ranked = present[np.lexsort((tie[present], -totals[present]))]
+                ranked = sorted(present, key=lambda g: (-totals[g], tie[g]))
                 first, rest = ranked[:k], ranked[k:]
-                n1, n2 = int(sizes[first].sum()), int(sizes[rest].sum())
-                if len(rest):
-                    share = int(round(cap * float(totals[first].sum()) / float(totals[present].sum())))
-                    cap_1 = min(cap - 1, max(k, share))
-                    cap_1 = int(min(max(cap_1, k, cap - n2), n1, cap - 1))
+                n1, n2 = sum(len(members[g]) for g in first), sum(len(members[g]) for g in rest)
+                if rest:
+                    share = round(Fraction(cap * sum(totals[g] for g in first), sum(totals[g] for g in present)))
+                    cap_1 = min(max(min(cap - 1, max(k, share)), k, cap - n2), n1, cap - 1)
                 else:
                     cap_1 = min(cap, n1)
-                quotas = _integer_quotas(totals[first], sizes[first], cap_1, tie[first])
-                pi = np.zeros(len(w))
-                for g, quota in zip(first.tolist(), quotas.tolist()):
-                    in_g = positive & (codes == g)
-                    pi[in_g] = _pps_inclusion(np.where(in_g, w, 0.0), quota)[in_g]
-                if len(rest):
-                    in_rest = positive & np.isin(codes, rest)
-                    pi[in_rest] = _pps_inclusion(np.where(in_rest, w, 0.0), cap - cap_1)[in_rest]
+                quotas = _integer_quotas([totals[g] for g in first], [len(members[g]) for g in first], cap_1,
+                                         [tie[g] for g in first])
+                for g, quota in zip(first, quotas):
+                    Pq, Dq = _pps_int([W[i] for i in members[g]], quota)
+                    exact.update({i: Fraction(p, Dq) for i, p in zip(members[g], Pq)})
+                if rest:
+                    rest_rows = [i for g in rest for i in members[g]]
+                    Pr, Dr = _pps_int([W[i] for i in rest_rows], cap - cap_1)
+                    exact.update({i: Fraction(p, Dr) for i, p in zip(rest_rows, Pr)})
                     stratum[rest] = 1
-                n_stratum1 = int(len(first))
+                n_stratum1 = len(first)
+            D = math.lcm(*{f.denominator for f in exact.values()})
+            P = [0] * len(w)
+            for i, f in exact.items():
+                P[i] = f.numerator * (D // f.denominator)
         # Frame: stratum, then cluster (salted), then row hash; every stratum-1 cluster and stratum 2 are blocks
         # of integer mass, so each keeps exactly its slots, and every cluster's rows are contiguous.
         order = rows[np.lexsort((row_hash[rows], frame_key[codes[rows]], stratum[codes[rows]]))]
-    n_draw = int(round(float(pi[order].sum())))
-    cumulative = np.cumsum(pi[order])
-    start = int(_hash(salt, 'systematic-start')[:13], 16) / float(16 ** 13)
-    points = start + np.arange(n_draw)
-    picks = np.minimum(np.searchsorted(cumulative, points, side='right'), len(order) - 1)
-    keep = np.sort(np.unique(order[picks]))
+    _check(all(P[i] > 0 for i in rows.tolist()), 'a positive-weight row received inclusion probability 0')
+    total = sum(P[i] for i in rows.tolist())
+    _check(total % D == 0, 'PPS inclusion probabilities do not sum to a whole number of draws')
+    keep = np.sort(np.asarray(_systematic_draw(order.tolist(), P, D, total // D, salt), dtype=np.int64))
+    _check(len(np.unique(keep)) == len(keep) == total // D, 'systematic PPS drew a row twice')
     if k:
         _check(len(np.unique(labels[keep])) >= k, 'PPS cluster floor failed: fewer than min_groups clusters kept')
-    _check(bool((pi[positive] > 0).all()), 'a positive-weight row received inclusion probability 0')
+    pi = np.asarray([p / D for p in P], dtype=np.float64)
     if not with_design:
         return keep, pi
     return keep, pi, dict(cap_design=design, min_groups_enforced=k, n_stratum1_clusters=n_stratum1)
@@ -2099,7 +2190,9 @@ def run_anchor(
     Nulls: each of ``n_null_perms`` draws permutes cluster exposures within strata with seed
     ``null_seed + k`` (``moved`` fixed; physical-PSU blocks with ``exposure_units``), reuses
     the outer folds and scores its first Q with its first g. Draw 0 is reported in full;
-    ``null_distribution[scheme]`` summarises every draw against the primary estimate.
+    ``null_distribution[scheme]`` compares every draw with the same null estimator on the
+    unpermuted data (``null_observed_per_mmhg``; a combination's value is reused only for the
+    identical learner objects), reporting the primary estimate beside it as ``observed_per_mmhg``.
 
     Every estimate carries stratum ``CR1 + t`` inference and the robustness diagnostics of
     :func:`_anchor_robustness` (``cv_tmle``, ``loo_stratum``, ``confounding_bounds``).
@@ -2173,10 +2266,27 @@ def run_anchor(
                     results[name][ANCHOR_NULL_LABEL]['g_learner'] = gn
         reference = ANCHOR_PRIMARY_LABEL if any(c[0] == ANCHOR_PRIMARY_LABEL for c in combos) else (
             combos[0][0] if combos else None)
+        q_of, g_of = {q.name: q for q in q_learners}, {g.name: g for g in g_learners}   # caller's objects
+        same = next((label for label, q, g in combos
+                     if q_of.get(q) == null_learners[0][0] and g_of.get(g) == ng[0]), None)
+        null_observed: dict[str, float] = {}
+        if same is not None:                      # identical estimator objects: their unpermuted value is known
+            source = f'combo:{same}'
+            null_observed = {name: results[name][same]['one_step']['per_mmhg'] for name in schemes}
+        else:                                     # the null estimator itself on the unpermuted data
+            source = 'null_learners_on_unpermuted_data'
+            fit_0 = fit_cross_fitted_within_state(ws_data, splits, delta=delta, q_learners=nq[:1], g_learners=[],
+                                                  all_states=all_strata, log=log)
+            rw_0 = _scheme_g_fits(ws_data, splits, delta, ng[:1], schemes, all_strata)[0]
+            for name, w in schemes.items():
+                null_observed[name] = score_anchor_estimate(
+                    ANCHOR_NULL_LABEL, y_t, fit_0.mu_a[qn], fit_0.mu_d[qn], rw_0[name][gn], fit_0.fold_ids, c_t,
+                    moved_t, delta, w, states=s_t)['one_step']['per_mmhg']
         null_distribution = {}
         for name in schemes:
-            observed = results[name][reference]['one_step']['per_mmhg'] if reference is not None else None
-            null_distribution[name] = summarize_null_draws(draws[name], seeds, observed, reference)
+            primary = results[name][reference]['one_step']['per_mmhg'] if reference is not None else None
+            null_distribution[name] = summarize_null_draws(draws[name], seeds, null_observed[name], source,
+                                                           primary_observed=primary, primary_label=reference)
             results[name][ANCHOR_NULL_LABEL]['null_distribution'] = null_distribution[name]
     return dict(LABELS, outcome_kind=data.outcome_kind, delta=float(delta), n_targets=n_t, n_movers=n_m,
                 n_clusters=int(len(np.unique(c_t))), n_exposure_units=int(len(np.unique(units_t))),

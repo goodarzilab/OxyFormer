@@ -265,3 +265,16 @@ def test_an_exact_zero_variance_zero_width_run_passes():
     spread = [dict(r, est=e) for r, e in zip(exact, np.random.default_rng(0).normal(size=1000))]
     spread_ev = sb.evaluate_release_gates(spread, scenario='SB1_null_spatial')
     assert spread_ev['mean_se_over_sd'] == 0.0 and not spread_ev['gates']['se_over_sd']   # zero SE, real spread
+
+
+
+def test_non_numeric_fields_are_numerical_failures_not_type_errors():
+    """astra: np.isfinite('NA') raised TypeError instead of counting a retain_no_retry failure."""
+    ok = dict(status='ok', est=0., psi_true=0., se={'cluster': 0.})
+    ev = sb.evaluate_release_gates([ok] * 999 + [dict(ok, se={'cluster': 'NA'})], scenario='SB1_null_spatial',
+                                   se_key='cluster')
+    assert ev['n_numerical_failure'] == 1 and ev['n_ok'] == 999
+    for bad in (dict(ok, est='NA'), dict(ok, psi_true=None), dict(ok, se='NA'), dict(ok, crit={'cluster': 'x'}),
+                dict(ok, est=[1.0]), dict(ok, se={'cluster': float('nan')})):
+        assert sb._interval(bad, 'cluster') is None
+    assert sb._interval(dict(ok, est='0.5', psi_true='0.5'), 'cluster') == (0.5, 0.0, ws.Z95, 0.5)   # numeric text
