@@ -1503,10 +1503,11 @@ def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray
     ids = None if ids is None else np.asarray(ids)
 
     def _try_rotations(cand: Sequence[tuple[np.ndarray, np.ndarray]]) -> list | None:
+        from itertools import islice, permutations
         base = list(cand)
         k = len(base)
-        for r in range(1, k):
-            rot = base[r:] + base[:r]
+        for perm in islice(permutations(range(k)), 1, 121):
+            rot = [base[i] for i in perm]
             if _null_folds_feasible(rot, counties, target, required, ids, g_learners):
                 return rot
         return None

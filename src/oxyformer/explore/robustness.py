@@ -429,7 +429,9 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     # Exact Fraction recheck whenever signed cancellation leaves |numerator| << sum(|terms|).
     cancel_g = np.flatnonzero(defined & (np.abs(N_c) <= 1e-8 * abs_N_c) & (abs_N_c > 0))
     cancel_full = abs(float(a @ N_t)) <= 1e-8 * float(a @ abs_N_t) and float(a @ abs_N_t) > 0
-    if len(cancel_g) > 0 or cancel_full:
+    cancel_grp = bool(np.any(active & (np.abs(N_t) <= 1e-8 * abs_N_t) & (abs_N_t > 0)))
+    exact_log_u: np.ndarray | None = None
+    if len(cancel_g) > 0 or cancel_full or cancel_grp:
         from fractions import Fraction
         grp_num = [Fraction(0)] * G
         grp_den = [Fraction(0)] * G
@@ -448,9 +450,17 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
             rem_den = tot_den - grp_den[g_i]
             if rem_den > 0:
                 loo[g_i] = float((tot_num - grp_num[g_i]) / rem_den)
+        exact_log_u = np.full(G, -np.inf)
+        for g_i in np.flatnonzero(active).tolist():
+            u_g = grp_num[g_i] * (tot_den - grp_den[g_i]) - grp_den[g_i] * (tot_num - grp_num[g_i])
+            if u_g != 0:
+                exact_log_u[g_i] = math.log(abs(u_g.numerator)) - math.log(u_g.denominator)
     W_share = a * W_t / float(a @ W_t)
-    with np.errstate(divide='ignore'):
-        log_u = log_c + log_cm + np.log(np.abs(N_t * S_c - S_t * N_c))
+    if exact_log_u is not None:
+        log_u = exact_log_u
+    else:
+        with np.errstate(divide='ignore'):
+            log_u = log_c + log_cm + np.log(np.abs(N_t * S_c - S_t * N_c))
     shares, s_max, g_eff = _shares_from_log(log_u)
     n_obs = np.bincount(inverse, minlength=len(names))
     idx = np.flatnonzero(defined)                  # names are sorted, so argmin/argmax ties go to the first label

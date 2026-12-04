@@ -1315,10 +1315,12 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
     for unit, (p, year) in enumerate(zip(unit_psu.reshape(-1).tolist(), years)):
         _check(year not in cells[p], f'physical PSU {psu_labels[p]!r} has two exposure units in year {year!r}')
         cells[p][year] = unit
-    groups: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    s_codes, s_uniques = pd.factorize(pd.Series(list(table.strata), dtype=object), sort=False)
+    s_order = {int(c): (type(v).__name__, str(v)) for c, v in enumerate(s_uniques.tolist())}
+    groups: dict[tuple[tuple[str, str], int, tuple[str, ...]], list[int]] = {}
     for p, by_year in enumerate(cells):
-        stratum = str(table.strata[next(iter(by_year.values()))])
-        groups.setdefault((stratum, tuple(sorted(by_year))), []).append(p)
+        sc = int(s_codes[next(iter(by_year.values()))])
+        groups.setdefault((s_order[sc], sc, tuple(sorted(by_year))), []).append(p)
     rng = np.random.default_rng(seed)
     a_unit = table.a.copy()
     for key in sorted(groups):
@@ -2116,10 +2118,17 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
         P, D = _pps_int(W, cap)
         order = rows[np.argsort(row_hash[rows], kind='stable')]
     else:
-        labels = np.asarray(groups).astype(str)
-        _check(labels.shape == ids.shape, 'PPS groups are misaligned with ids')
-        names, codes = np.unique(labels, return_inverse=True)
-        codes = codes.reshape(-1)
+        g_raw = np.asarray(groups)
+        _check(g_raw.shape == ids.shape, 'PPS groups are misaligned with ids')
+        if np.issubdtype(g_raw.dtype, np.floating):
+            g_raw = np.where(g_raw == 0.0, 0.0, g_raw)        # merge -0.0 and +0.0 identically to GroupKFold
+        codes_raw, uniq_raw = pd.factorize(pd.Series(g_raw.tolist(), dtype=object), sort=False)
+        order_u = sorted(range(len(uniq_raw)), key=lambda idx: (type(uniq_raw[idx]).__name__, str(uniq_raw[idx])))
+        remap = np.empty(len(order_u), dtype=np.int64)
+        for new_i, old_i in enumerate(order_u):
+            remap[old_i] = new_i
+        codes = remap[codes_raw].reshape(-1)
+        names = np.asarray([str(uniq_raw[i]) for i in order_u], dtype=object)
         frame_key = np.asarray([_hash(salt, f'group:{g}') for g in names.tolist()])
         tie = [sha256(f'group:{g}'.encode()).hexdigest() for g in names.tolist()]     # salt-free
         members: list[list[int]] = [[] for _ in names]
@@ -2174,7 +2183,7 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
     keep = np.sort(np.asarray(_systematic_draw(order.tolist(), P, D, total // D, salt), dtype=np.int64))
     _check(len(np.unique(keep)) == len(keep) == total // D, 'systematic PPS drew a row twice')
     if k:
-        _check(len(np.unique(labels[keep])) >= k, 'PPS cluster floor failed: fewer than min_groups clusters kept')
+        _check(len(np.unique(codes[keep])) >= k, 'PPS cluster floor failed: fewer than min_groups clusters kept')
     pi = np.asarray([p / D for p in P], dtype=np.float64)
     _check(bool((pi[positive] > 0).all()),
            'PPS inclusion probability underflows float64 to 0.0 for a positive-weight row')
