@@ -2415,8 +2415,8 @@ def test_single_year_peru_all_missing_ubigeo_is_treated_as_absent():
                                                                                      '02:30']
     partly = peru_modules(2023)
     partly['RECH0'].loc[0, 'UBIGEO'] = np.nan
-    with pytest.raises(ValueError, match='missing UBIGEO'):                     # some codes present: all must be
-        an.load_peru_endes_frame({2023: partly})
+    frame_partly = an.load_peru_endes_frame({2023: partly})                     # single year falls back cleanly
+    assert frame_partly.audit['panel_key'] == 'HV024+HV001' and list(frame_partly.clusters) == ['01:10', '01:10', '02:20', '02:30']
     pooled = {year: peru_modules(year) for year in (2023, 2024)}
     for m in pooled.values():
         m['RECH0']['UBIGEO'] = np.nan

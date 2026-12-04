@@ -445,9 +445,9 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
             grp_den[g_i] += wf * Fraction.from_float(float(s[i]))
         tot_num = sum(grp_num, Fraction(0))
         tot_den = sum(grp_den, Fraction(0))
-        if cancel_full and tot_den > 0:
+        if tot_den > 0:
             beta = float(tot_num / tot_den)
-        for g_i in cancel_g.tolist():
+        for g_i in np.flatnonzero(defined).tolist():
             rem_den = tot_den - grp_den[g_i]
             if rem_den > 0:
                 loo[g_i] = float((tot_num - grp_num[g_i]) / rem_den)

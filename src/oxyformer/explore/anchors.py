@@ -679,7 +679,7 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         merged = merged.loc[valid].reset_index(drop=True)
         if len(modules_by_year) == 1 and has_ubigeo and len(merged):
             m_codes = merged[spec.municipality_field].astype('string').str.strip()
-            if bool(_missing_text(m_codes).all()):
+            if bool(_missing_text(m_codes).any()):
                 has_ubigeo = False
                 panel_key = 'HV024+HV001'
         merged[YEAR_TERM] = float(year)
@@ -2129,7 +2129,7 @@ def weighted_deterministic_subsample_idx(ids: Any, weights: Any, cap: int, salt:
         _check(g_raw.shape == ids.shape, 'PPS groups are misaligned with ids')
         if np.issubdtype(g_raw.dtype, np.floating):
             g_raw = np.where(g_raw == 0.0, 0.0, g_raw)        # merge -0.0 and +0.0 identically to GroupKFold
-        codes_raw, uniq_raw = pd.factorize(pd.Series(g_raw.tolist(), dtype=object), sort=False)
+        codes_raw, uniq_raw = pd.factorize(pd.Series(g_raw.tolist(), dtype=object), sort=False, use_na_sentinel=False)
         order_u = sorted(range(len(uniq_raw)), key=lambda idx: (type(uniq_raw[idx]).__name__, str(uniq_raw[idx])))
         remap = np.empty(len(order_u), dtype=np.int64)
         for new_i, old_i in enumerate(order_u):
