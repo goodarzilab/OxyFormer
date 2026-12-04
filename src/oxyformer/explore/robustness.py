@@ -340,7 +340,7 @@ def weighted_intercept_tmle(
     fluct = fit_weighted_intercept(mu_a, mu_d, r_a, y, q, likelihood, clip=clip_eps)
     psi_one = float(q @ ((mu_d - mu_a) + (r_a - 1.0) * (y - mu_a)))
     beta, beta_one = fluct.value / s_bar, psi_one / s_bar
-    withheld = _flat_discontinuity(fluct, r_a)
+    withheld = (None if np.isfinite(fluct.influence).all() else 'infinite_boundary_derivative') or _flat_discontinuity(fluct, r_a)
     se = ci = g_eff = s_max = state_cr1 = None
     if withheld is None:
         u = (np.asarray(fluct.influence) - beta * q * (s - s_bar)) / s_bar

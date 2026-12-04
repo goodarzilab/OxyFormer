@@ -1298,10 +1298,10 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
         _check(raw_years.shape == raw_units.shape, 'unit_years are misaligned')
         unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
         # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year (e.g. '2023.0:P' -> '2023:P'),
-        # only when the canonical spelling is not already used as an opaque ID for a different year.
-        raw_years_by_label: dict[str, set[str]] = {}
-        for unit, yr in zip(raw_units.tolist(), unit_years.tolist()):
-            raw_years_by_label.setdefault(str(unit), set()).add(str(yr))
+        # only when the canonical spelling is not already used as an opaque ID for a different (year, PSU).
+        raw_keys_by_label: dict[str, set[tuple[str, str]]] = {}
+        for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
+            raw_keys_by_label.setdefault(str(unit), set()).add((str(yr), str(psu)))
         canon_list = []
         for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
             unit_s, psu_s, yr_s = str(unit), str(psu), str(yr)
@@ -1311,8 +1311,8 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
                     num = pd.to_numeric(pref, errors='coerce')
                     if pd.notna(num) and np.isfinite(num) and float(num) == float(int(num)) and str(int(num)) == yr_s:
                         cand = f'{yr_s}:{psu_s}'
-                        existing_yrs = raw_years_by_label.get(cand)
-                        if not existing_yrs or existing_yrs == {yr_s}:
+                        existing_keys = raw_keys_by_label.get(cand)
+                        if not existing_keys or existing_keys == {(yr_s, psu_s)}:
                             canon_list.append(cand)
                             continue
             canon_list.append(unit_s)
