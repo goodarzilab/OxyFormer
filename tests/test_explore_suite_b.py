@@ -89,8 +89,10 @@ def test_simulation_is_seeded_heteroskedastic_and_baseline_ignores_exposure():
     states = np.repeat(['01', '02'], 200)
     y = X[:, 0] + (states == '02') * 2.0 + rng.normal(0, 0.1, 400)
     m0 = sb.fit_baseline_m0(X, states, y, n_estimators=30)
-    with pytest.raises(ContractError, match='lack out-of-bag predictions'):
-        sb.fit_baseline_m0(np.zeros((100, 1)), np.repeat('01', 100), np.full(100, 10.0), n_estimators=1)
+    # One tree leaves rows without OOB predictions: sklearn warns, and the guard then refuses the fit.
+    with pytest.warns(UserWarning, match='do not have OOB scores'):
+        with pytest.raises(ContractError, match='lack out-of-bag predictions'):
+            sb.fit_baseline_m0(np.zeros((100, 1)), np.repeat('01', 100), np.full(100, 10.0), n_estimators=1)
     assert m0.shape == (400,) and np.corrcoef(m0, y)[0, 1] > 0.8
 
 
@@ -169,10 +171,13 @@ def test_suite_b_record_reads_state_cr1_t_from_a_within_state_score():
     assert rec['est'] == score['one_step']['per_mmhg']
     assert rec['se']['state_cr1_t'] == score['one_step']['se_state_cr1_per_mmhg']
     assert rec['crit']['state_cr1_t'] == score['one_step']['t_crit_state_cr1']
+    assert rec['se']['state_cr1_unfloored_t'] == score['one_step']['se_state_cr1_unfloored_per_mmhg']
+    assert rec['se']['state_cr1_t'] >= max(rec['se']['cluster'], rec['se']['sp100'])     # cluster/Conley floor
+    assert rec['df']['state_cr1_t'] >= 1.0
     ev = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', min_reps=1)
     assert ev['n_ok'] == 1 and ev['coverage'] == float(abs(rec['est']) <= rec['crit']['state_cr1_t']
                                                        * rec['se']['state_cr1_t'])
-    ev_st = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', se_key='state_cr1_state_df_t', min_reps=1)
+    ev_st = sb.evaluate_release_gates([rec], scenario='SB1_null_spatial', se_key='state_cr1_unfloored_t', min_reps=1)
     assert ev_st['n_ok'] == 1 and ev_st['n_numerical_failure'] == 0
 
 
@@ -204,3 +209,94 @@ def test_new_modules_import_without_tabicl_torch_or_wandb():
             'heavy = {"tabicl", "torch", "wandb"} & set(sys.modules); assert not heavy, heavy')
     env = dict(os.environ, PYTHONPATH=str(REPO / 'src'))
     subprocess.run([sys.executable, '-c', code], check=True, env=env)
+
+
+def test_interval_calibration_gate_catches_critical_value_tail_explosions():
+    """Audit C1: the SE/SD gate ignored t_crit, so df < 1 draws (max t_crit 6.15e8) passed it unnoticed."""
+    base = records(1000, seed=4, crit=ws.Z95)
+    ok = sb.evaluate_release_gates(base, scenario='SB2_nonlinear_interact')
+    assert ok['gates']['interval_calibration'] and 0.9 <= ok['mean_halfwidth_over_z_sd'] <= 1.15
+    assert ok['max_t_crit'] == pytest.approx(ws.Z95) and ok['thresholds']['interval_calibration'][
+        'max_t_crit_below'] == 20.0
+    exploded = [dict(r, crit=dict(state_cr1_t=6.15e8)) if i == 17 else r for i, r in enumerate(base)]
+    ev = sb.evaluate_release_gates(exploded, scenario='SB2_nonlinear_interact')
+    assert ev['gates']['se_over_sd'] and ev['gates']['coverage']               # what the old gates saw
+    assert not ev['gates']['interval_calibration'] and ev['verdict'] == 'FAIL' and ev['max_t_crit'] == 6.15e8
+    wide = [dict(r, crit=dict(state_cr1_t=12.706)) for r in base]              # every draw at df = 1
+    ev_wide = sb.evaluate_release_gates(wide, scenario='SB1_null_spatial')
+    assert ev_wide['max_t_crit'] < 20 and ev_wide['mean_halfwidth_over_z_sd'] > 6
+    assert not ev_wide['gates']['interval_calibration'] and ev_wide['verdict'] == 'FAIL'
+    md = sb.format_release_gate_markdown([ok, ev])
+    assert 't*SE/(z*SD)' in md and '6.15e+08' in md
+
+
+def test_exact_zero_width_intervals_are_usable_not_failures_or_rejections():
+    """Review counterexample (terra): se == 0 with est == psi_true == 0 counted as a failure and a null rejection."""
+    recs = records(1000, seed=9, crit=ws.Z95)
+    for i in range(5):
+        recs[i] = dict(status='ok', psi_true=0.0, est=0.0, se=dict(state_cr1_t=0.0), crit=dict(state_cr1_t=ws.Z95))
+    ev = sb.evaluate_release_gates(recs, scenario='SB1_null_spatial')
+    assert ev['n_ok'] == 1000 and ev['n_numerical_failure'] == 0
+    usable = [r for r in recs if r['se']['state_cr1_t'] is not None]
+    covered = sum(abs(r['est']) <= r['crit']['state_cr1_t'] * r['se']['state_cr1_t'] for r in usable)
+    rejected = sum(abs(r['est']) > r['crit']['state_cr1_t'] * r['se']['state_cr1_t'] for r in usable)
+    assert ev['coverage'] == covered / 1000 and ev['rejection_rate'] == rejected / 1000
+    assert sb._interval(recs[0], 'state_cr1_t') == (0.0, 0.0, ws.Z95, 0.0)
+    off = dict(recs[0], est=0.1)                                       # zero width but off the truth: misses
+    assert sb._interval(off, 'state_cr1_t') is not None
+    assert sb._interval(dict(recs[0], se=dict(state_cr1_t=-1e-9)), 'state_cr1_t') is None
+
+
+def test_an_exact_zero_variance_zero_width_run_passes():
+    """Review round 3 counterexample (terra): est == psi_true and se == 0 everywhere gave NaN SE/SD and FAIL."""
+    exact = [dict(status='ok', psi_true=0.0, est=0.0, se=dict(state_cr1_t=0.0), crit=dict(state_cr1_t=12.7))
+             for _ in range(1000)]
+    ev = sb.evaluate_release_gates(exact, scenario='SB1_null_spatial')
+    assert ev['emp_sd'] == 0.0 and ev['mean_se_over_sd'] == 1.0 and ev['mean_halfwidth_over_z_sd'] == 1.0
+    assert ev['abs_bias_over_sd'] == 0.0 and ev['bias_status'] == 'on_target' and ev['coverage'] == 1.0
+    assert all(ev['gates'].values()) and ev['verdict'] == 'PASS'
+    off = [dict(r, est=0.1, psi_true=0.1) for r in exact]                # exact at a nonzero truth: still PASS
+    assert sb.evaluate_release_gates(off, scenario='SB2_nonlinear_interact')['verdict'] == 'PASS'
+    wrong = [dict(r, est=0.1) for r in exact]                            # zero width around the wrong value
+    bad = sb.evaluate_release_gates(wrong, scenario='SB2_nonlinear_interact')
+    assert bad['coverage'] == 0.0 and bad['bias_status'] == 'investigate' and bad['verdict'] == 'FAIL'
+    tail = [dict(r, crit=dict(state_cr1_t=25.0)) for r in exact]         # the t-tail cap still binds
+    assert not sb.evaluate_release_gates(tail, scenario='SB1_null_spatial')['gates']['interval_calibration']
+    spread = [dict(r, est=e) for r, e in zip(exact, np.random.default_rng(0).normal(size=1000))]
+    spread_ev = sb.evaluate_release_gates(spread, scenario='SB1_null_spatial')
+    assert spread_ev['mean_se_over_sd'] == 0.0 and not spread_ev['gates']['se_over_sd']   # zero SE, real spread
+
+
+
+def test_non_numeric_fields_are_numerical_failures_not_type_errors():
+    """astra: np.isfinite('NA') raised TypeError instead of counting a retain_no_retry failure."""
+    ok = dict(status='ok', est=0., psi_true=0., se={'cluster': 0.})
+    ev = sb.evaluate_release_gates([ok] * 999 + [dict(ok, se={'cluster': 'NA'})], scenario='SB1_null_spatial',
+                                   se_key='cluster')
+    assert ev['n_numerical_failure'] == 1 and ev['n_ok'] == 999
+    for bad in (dict(ok, est='NA'), dict(ok, psi_true=None), dict(ok, se='NA'), dict(ok, crit={'cluster': 'x'}),
+                dict(ok, est=[1.0]), dict(ok, se={'cluster': float('nan')})):
+        assert sb._interval(bad, 'cluster') is None
+    assert sb._interval(dict(ok, est='0.5', psi_true='0.5'), 'cluster') == (0.5, 0.0, ws.Z95, 0.5)   # numeric text
+
+
+def test_exact_truth_is_one_ratio_of_target_sums():
+    """astra: mean 0.08/3 over mean 2/3, rounded separately, gave 0.04000000000000001, not the scorer's 0.04."""
+    z = np.zeros(3)
+    for m in ([True, False, False], [True, True, False], [True, True, True]):
+        assert sb.exact_mtp_truth('SB4_flag3_heterosked_spatial', z, z, z, np.ones(3), np.ones(3, bool),
+                                  np.asarray(m), 2.) == 0.04
+    m = np.array([True, False, False])
+    old = float(np.mean(np.where(m, 0.08, 0.0))) / float(2.0 * m.mean())
+    assert old == 0.04000000000000001                                               # the separately rounded means
+    y = np.zeros(3)
+    s = ws.score_within_state_estimate('x', y, y, 0.08 * m, np.ones(3), np.arange(3) % 2, np.arange(3).astype(str),
+                                       {}, float(2.0 * m.mean()), moved=m, delta=2)
+    assert s['one_step']['per_mmhg'] == 0.04 and s['one_step']['se_cluster_per_mmhg'] == 0.0   # [0.04, 0.04]
+    truth = sb.exact_mtp_truth('SB4_flag3_heterosked_spatial', z, z, z, np.ones(3), np.ones(3, bool), m, 2.)
+    ev = sb.evaluate_release_gates([sb.suite_b_record(s, truth)] * 1000, scenario='SB4_flag3_heterosked_spatial',
+                                   se_key='cluster')
+    assert ev['verdict'] == 'PASS' and ev['coverage'] == 1.0
+    stale = sb.evaluate_release_gates([sb.suite_b_record(s, old)] * 1000, scenario='SB4_flag3_heterosked_spatial',
+                                      se_key='cluster')
+    assert stale['coverage'] == 0.0 and stale['verdict'] != 'PASS'

@@ -8,7 +8,9 @@ from numpy.testing import assert_allclose, assert_array_equal
 from scipy.optimize import minimize_scalar
 from scipy.special import expit, logit
 
-from oxyformer.estimation.targeting import cv_tmle, fit_fluctuation, fluctuation_loss
+from oxyformer.estimation.targeting import (
+    cv_tmle, fit_fluctuation, fit_weighted_intercept, fit_weighted_intercept_logistic, fluctuation_loss,
+    logistic_boundary_ratio)
 from oxyformer.provenance import ContractError
 from test_scores import make_fixture
 
@@ -237,3 +239,194 @@ def test_identity_bypasses_link_domain_and_population_requirements():
     for result in (binary,rate):
         assert result.value == 0 and result.influence == (0.,0.)
         assert result.status == "identity"
+
+
+# ---------------------------------------------------------------------------
+# Weighted-intercept TMLE (Diaz et al. 2023 / lmtp; Milestone D audit C3)
+# ---------------------------------------------------------------------------
+
+def test_weighted_intercept_logistic_is_the_weighted_offset_logistic_mle():
+    mu, md, r, _, y, w, _ = arrays("logistic")
+    f = fit_weighted_intercept_logistic(mu, md, r, y, w)
+    q = w / w.sum()
+    # Independent reference: minimise the q * r_a weighted Bernoulli loss over the offset intercept.
+    loss = lambda e: float((q * r) @ (np.logaddexp(0, logit(mu) + e) - y * (logit(mu) + e)))  # noqa: E731
+    ref = minimize_scalar(loss, bounds=(-20, 20), method="bounded", options=dict(xatol=1e-12)).x
+    assert f.epsilon == pytest.approx(ref, abs=1e-7) and f.status == "converged"
+    assert_allclose(f.mu_a, expit(logit(mu) + f.epsilon), rtol=1e-13)
+    assert_allclose(f.mu_d, expit(logit(md) + f.epsilon), rtol=1e-13)
+    assert abs(float((q * r) @ (y - np.asarray(f.mu_a)))) < 1e-12           # the score equation
+    assert f.value == pytest.approx(float(q @ (np.asarray(f.mu_d) - y)), rel=1e-14)
+    assert f.score_gap == pytest.approx(0.0, abs=1e-12) and sum(f.influence) == pytest.approx(0.0, abs=1e-12)
+    assert ((np.asarray(f.mu_d) > 0) & (np.asarray(f.mu_d) < 1)).all()
+    # No shifted ratio enters at all, and the result is invariant to the weights' scale.
+    g = fit_weighted_intercept(mu, md, r, y, 5.0 * w, "logistic")
+    assert g.epsilon == pytest.approx(f.epsilon, rel=1e-12) and g.value == pytest.approx(f.value, rel=1e-12)
+
+
+def test_weighted_intercept_identity_closed_form_is_the_hajek_value():
+    mu, md, r, _, y, w, _ = arrays("identity")
+    f = fit_weighted_intercept(mu, md, r, y, w, "identity")
+    q = w / w.sum()
+    eps = float((q * r) @ (y - mu) / (q @ r))
+    assert f.epsilon == pytest.approx(eps, rel=1e-14)
+    hajek = float(q @ (md - mu)) + float((q * r) @ (y - mu)) / float(q @ r) - float(q @ (y - mu))
+    assert f.value == pytest.approx(hajek, rel=1e-13)
+
+
+def test_weighted_intercept_logistic_clips_boundary_means_and_reports_boundary_optima():
+    mu, md, r, _, y, w, _ = arrays("logistic")
+    mu2, md2 = mu.copy(), md.copy()
+    mu2[1], md2[3] = 1.0, 0.0                                              # saturated Q predictions
+    f = fit_weighted_intercept_logistic(mu2, md2, r, y, w, clip=1e-6)
+    assert np.isfinite(f.epsilon) and np.isfinite(f.value)
+    assert_allclose(f.mu_a, expit(logit(np.clip(mu2, 1e-6, 1 - 1e-6)) + f.epsilon), rtol=1e-12)
+    zeros = fit_weighted_intercept_logistic(mu, md, r, np.zeros(6), w)
+    assert zeros.epsilon == -np.inf and zeros.status == "boundary" and set(zeros.mu_d) == {0.0}
+    ones = fit_weighted_intercept_logistic(mu, md, r, np.ones(6), w)
+    assert ones.epsilon == np.inf and set(ones.mu_a) == {1.0}
+    flat = fit_weighted_intercept_logistic(mu, md, np.zeros(6), y, w)
+    assert flat.status == "flat" and flat.epsilon == 0.0
+    with pytest.raises(ContractError, match="0 or 1"):
+        fit_weighted_intercept_logistic(mu, md, r, y + 0.5, w)
+    with pytest.raises(ContractError, match="identity or logistic"):
+        fit_weighted_intercept(mu, md, r, y, w, "poisson")
+
+
+def test_weighted_intercept_logistic_newton_and_brent_agree_on_extreme_ratios():
+    rng = np.random.default_rng(4)
+    n = 400
+    mu = expit(rng.normal(-1.0, 1.5, n))
+    md = np.clip(mu + rng.uniform(0, 0.05, n), 1e-3, 1 - 1e-3)
+    y = (rng.random(n) < mu).astype(float)
+    r = np.exp(rng.normal(0.0, 2.5, n))                                    # heavy-tailed ratios
+    newton = fit_weighted_intercept_logistic(mu, md, r, y, np.ones(n))
+    brent = fit_weighted_intercept(mu, md, r, y, np.ones(n), "logistic", max_newton=0)
+    assert brent.status == "converged_brent"
+    assert newton.epsilon == pytest.approx(brent.epsilon, abs=1e-9)
+    assert newton.value == pytest.approx(brent.value, abs=1e-10)
+
+
+def test_weighted_intercept_newton_accepts_only_what_the_final_guard_accepts():
+    """Review counterexample (kimi): Newton stopped on sum(q r) = 5000 while the guard's scale was 1, then raised."""
+    f = fit_weighted_intercept(np.array([1e-13, 1.0 - 1e-12]), np.array([1e-13, 1.0 - 1e-12]), np.array([1e4, 1.0]),
+                               np.array([0.0, 1.0]), np.array([0.5, 0.5]), "logistic", clip=1e-12, tolerance=1e-10)
+    size = max(1.0, 0.5 * 1.0, float(np.array([0.5, 0.5]) @ (np.array([1e4, 1.0]) * np.asarray(f.mu_a))))
+    assert abs(f.moment) <= 1e-10 * size and np.isfinite(f.epsilon) and f.status.startswith("converged")
+    assert f.epsilon == pytest.approx(0.5 * np.log(1e-4), abs=1e-3)       # 1e4 p1 = 1 - p2 near the clip
+    capped = fit_weighted_intercept(np.array([1e-13, 1.0 - 1e-12]), np.array([1e-13, 1.0 - 1e-12]),
+                                    np.array([1e4, 1.0]), np.array([0.0, 1.0]), np.array([0.5, 0.5]), "logistic",
+                                    clip=1e-12, tolerance=1e-10, max_newton=1)   # Newton cannot finish: Brent does
+    # The score is nearly flat here (slope ~1e-10 per unit eps), so both roots pass the same guard; the
+    # targeted value they give is identical to machine precision.
+    assert capped.status == "converged_brent" and capped.epsilon == pytest.approx(f.epsilon, abs=1e-3)
+    assert capped.value == pytest.approx(f.value, abs=1e-12) and abs(capped.moment) <= 1e-10 * size
+
+
+def test_weighted_intercept_max_newton_zero_goes_straight_to_brent():
+    mu, md, r, _, y, w, _ = arrays("logistic")
+    brent = fit_weighted_intercept(mu, md, r, y, w, "logistic", max_newton=0)
+    newton = fit_weighted_intercept(mu, md, r, y, w, "logistic")
+    assert brent.status == "converged_brent" and brent.iterations > 0
+    assert newton.status == "converged" and brent.epsilon == pytest.approx(newton.epsilon, abs=1e-10)
+
+
+@pytest.mark.parametrize("likelihood", ["identity", "logistic"])
+def test_weighted_intercept_influence_is_the_exact_derivative_of_the_estimator(likelihood):
+    """Review counterexample (terra): the correction term lacked the 1 / sum(q r) Hajek normalisation."""
+    mu, md, r, _, y, w, _ = arrays(likelihood)
+    f = fit_weighted_intercept(mu, md, r, y, w, likelihood)
+    for i in range(len(y)):
+        h = 1e-4                                   # central difference in log w_i
+        up, down = w.copy(), w.copy()
+        up[i], down[i] = w[i] * (1 + h), w[i] * (1 - h)
+        derivative = (fit_weighted_intercept(mu, md, r, y, up, likelihood).value
+                      - fit_weighted_intercept(mu, md, r, y, down, likelihood).value) / (2 * h)
+        assert f.influence[i] == pytest.approx(derivative, rel=1e-5, abs=1e-9)    # w_i dpsi/dw_i
+    if likelihood == "identity":
+        q = w / w.sum()
+        e, eps = y - mu, float((q * r) @ (y - mu) / (q @ r))
+        hajek = (md - mu) + (r / (q @ r)) * (e - eps) - e
+        assert_allclose(f.influence, q * (hajek - q @ hajek), rtol=1e-12, atol=1e-14)
+
+
+
+BOUNDARY_CASES = {   # all positive-weight y == 0 -> eps = -inf ; all == 1 -> eps = +inf
+    "zero": dict(mu_a=[0.2, 0.2], mu_d=[0.8, 0.8], y=[0.0, 1.0], kappa=(0.8 / 0.2) / (0.2 / 0.8), scores=[0.0, 15.0]),
+    "one": dict(mu_a=[0.8, 0.8], mu_d=[0.2, 0.2], y=[1.0, 0.0], kappa=(0.8 / 0.2) / (0.2 / 0.8), scores=[0.0, -15.0]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BOUNDARY_CASES))
+def test_weighted_intercept_boundary_scores_use_the_exact_logistic_limit(case):
+    """Review round 4 counterexample (terra): mu (1 - mu) underflowed at eps = +-inf and kappa fell back to 1."""
+    c = BOUNDARY_CASES[case]
+    f = fit_weighted_intercept(c["mu_a"], c["mu_d"], [1.0, 1.0], c["y"], [1.0, 0.0], "logistic")
+    assert f.status == "boundary" and np.isinf(f.epsilon) and f.value == 0.0
+    assert_allclose(f.scores, c["scores"], atol=1e-12)                       # kappa = 16
+    h = 1e-6                                                                  # directional derivative to row 1
+    g = fit_weighted_intercept(c["mu_a"], c["mu_d"], [1.0, 1.0], c["y"], [1.0 - h, h], "logistic")
+    assert (g.value - f.value) / h == pytest.approx(f.scores[1] - f.scores[0], rel=1e-3)
+    ones = np.ones(2)
+    assert logistic_boundary_ratio(ones, c["mu_d"], ones, ones, c["mu_a"], ones,
+                                   -1 if case == "zero" else 1) == pytest.approx(c["kappa"])
+
+
+def test_logistic_boundary_ratio_keeps_only_the_slowest_decaying_terms():
+    one, half = np.ones(1), np.full(1, 0.5)
+    assert logistic_boundary_ratio([2.0, 5.0], [0.5, 0.5], [1.0, 3.0], [1.0], [0.2], [1.0], -1) == pytest.approx(8.0)
+    assert logistic_boundary_ratio(one, half, [2.0], one, half, one, -1) == 0.0      # numerator decays faster
+    assert logistic_boundary_ratio(one, half, one, one, half, [2.0], -1) == np.inf   # not differentiable
+    assert logistic_boundary_ratio([0.0], half, one, one, half, one, -1) == 0.0
+    assert logistic_boundary_ratio(one, half, one, [0.0], half, one, 1) == 1.0
+
+
+
+def test_weighted_intercept_is_invariant_to_rescaling_the_regression_weights():
+    """astra: with q r_a summing to 1e-6 the max(1, .) guard stopped Newton at eps = 0; Brent found the root."""
+    args = ([2e-6, 1 - 1e-6], [.5, .5], [1e-6, 1e-6], [0, 1], [1, 1])
+    newton, brent = fit_weighted_intercept(*args), fit_weighted_intercept(*args, max_newton=0)
+    assert brent.status == "converged_brent" and newton.status == "converged"
+    # Exact root: logit(2e-6) + eps = -(logit(1 - 1e-6) + eps), i.e. eps = log(0.5 (1 - 2e-6) / (1 - 1e-6)) / 2.
+    root = 0.5 * np.log(0.5 * (1 - 2e-6) / (1 - 1e-6))
+    for f in (newton, brent):
+        assert f.epsilon == pytest.approx(root, abs=1e-9)                         # -0.34657
+        assert f.value == pytest.approx(expit(root) - 0.5, abs=1e-9)              # -0.08579
+    assert newton.epsilon == pytest.approx(-0.34657, abs=1e-5) and newton.value == pytest.approx(-0.08579, abs=1e-5)
+    for scale in (1e6, 1e-6, 3.0):                                    # rescaling r_a: same optimum and scores
+        g = fit_weighted_intercept(args[0], args[1], [r * scale for r in args[2]], args[3], args[4])
+        assert g.epsilon == pytest.approx(newton.epsilon, abs=1e-9)
+        assert g.value == pytest.approx(newton.value, abs=1e-12)
+        assert_allclose(g.scores, newton.scores, rtol=1e-7, atol=1e-12)
+        w = fit_weighted_intercept(args[0], args[1], args[2], args[3], [scale, scale])   # and the target weights
+        assert w.epsilon == pytest.approx(newton.epsilon, abs=1e-12)
+
+
+
+def test_weighted_intercept_upper_clip_stays_below_one_for_tiny_clip():
+    """astra: with clip = 1e-17, 1 - clip == 1.0 in float64 and logit(1) = inf broke the solve."""
+    assert 1.0 - 1e-17 == 1.0
+    f = fit_weighted_intercept([1, 1], [0.5, 0.5], [1, 1], [0, 1], [1, 1], clip=1e-17)
+    assert np.isfinite(f.epsilon) and np.isfinite(f.value) and f.status.startswith("converged")
+    assert max(f.mu_a) < 1.0 and f.mu_a[0] == pytest.approx(0.5, abs=1e-9)        # 0.5(0 - p) + 0.5(1 - p) = 0
+    assert f.value == pytest.approx(-0.5, abs=1e-9)
+
+
+def test_weighted_intercept_logistic_score_uses_the_complement_near_one():
+    """astra: y - expit(eta) rounded 1 - expit(37.9) to 0.0, so with clip = 1e-17 Brent stopped at eps ~ 8e-15."""
+    top = np.nextafter(1.0, 0.0)
+    root = -(logit(top) + logit(1e-17)) / 2                       # 0.5 expit(-(a + e)) = 0.5 expit(b + e)
+    assert 1.0 - expit(logit(top) + root) == 0.0                   # the float64 complement the old score used
+    f = fit_weighted_intercept([1, 0], [.5, .5], [1, 1], [1, 0], [1, 1], clip=1e-17)
+    assert f.status == "converged" and f.epsilon == pytest.approx(root, rel=1e-14)            # 1.20357
+    assert f.value == pytest.approx(expit(root) - 0.5, rel=1e-14)                             # 0.26916
+    term = expit(logit(1e-17) + root)                              # each score term at the root, ~3.3e-17
+    assert abs(f.moment) <= 1e-6 * term and np.isfinite(f.scores).all() and np.isfinite(f.influence).all()
+
+
+def test_fit_fluctuation_logistic_score_uses_the_complement_near_one():
+    """The r_d clever-covariate fluctuation had the same y - expit(eta) discontinuity at mu_a = nextafter(1, 0)."""
+    top = np.nextafter(1.0, 0.0)
+    root = -(logit(top) + logit(1e-17)) / 2
+    f = fit_fluctuation([top, 1e-17], [.5, .5], [1, 1], [1, 1], [1, 0], [1, 1], "logistic")
+    assert f.epsilon == pytest.approx(root, rel=1e-12) and f.value == pytest.approx(expit(root) - 0.5, rel=1e-12)

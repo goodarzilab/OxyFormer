@@ -101,7 +101,8 @@ def test_default_learners_build_without_importing_tabicl():
     assert [x.name for x in q] == ['A6-Q', 'B0_hist_gbm'] and all(x.factory.outcome_kind == 'binary' for x in q)
     q = an.default_anchor_q_learners('continuous', 'r.ckpt', 'c.ckpt', 'cpu')
     assert all(getattr(x.factory, 'outcome_kind', 'continuous') == 'continuous' for x in q)
-    assert [g.name for g in an.default_anchor_g_learners('c.ckpt', 'cpu')] == ['A7-g', 'B0_gbm_origin']
+    assert [g.name for g in an.default_anchor_g_learners('c.ckpt', 'cpu')] == ['A7-g', 'B0_gbm_origin',
+                                                                               'B0_logit_origin']
     nq, ng = an.default_anchor_null_learners('binary', 'r.ckpt', 'c.ckpt', 'cpu')
     assert nq[0].name == 'A6-Q' and nq[0].factory.outcome_kind == 'binary' and ng[0].name == 'A7-g'
     assert an.resolve_device('cpu') == 'cpu'
@@ -254,13 +255,15 @@ def test_birth_covariate_lists_match_approvals_verbatim():
 # loaders
 # ---------------------------------------------------------------------------
 
-def peru_modules(year=2023, hc56='999', hv040_second=None):
+def peru_modules(year=2023, hc56='999', hv040_second=None, ubigeo=True):
     r0 = pd.DataFrame({'﻿HHID': ['1', '2', '3', '4', '5'], 'HV001': ['10', '10', '20', '30', '30'],
                        'HV005': ['1000000', '2000000', '1500000', '1000000', '500000'],
                        'HV024': ['1', '1', '2', '2', '2'],
                        'HV040': ['100', '100' if hv040_second is None else hv040_second, '2500', '3800', '3800'],
                        'HV009': ['4', '5', '6', '3', '2'], 'HV014': ['1', '2', '1', '0', '1'],
                        'HV025': ['1', '1', '2', '2', '2']})
+    if ubigeo:
+        r0['UBIGEO'] = ['150101', '150101', '080101', '080102', '080102']
     r23 = pd.DataFrame({'HHID': ['1', '2', '3', '4', '5'], 'HV270': ['1', '2', '3', '4', '5'],
                         'HV271': ['-100', '0', '100', '200', '300']})
     r6 = pd.DataFrame({'HHID': [' 1', '1', '2', '3', '4', '5', '5'], 'HC0': ['1', '2', '1', '1', '1', '1', '2'],
@@ -280,7 +283,11 @@ def test_peru_loader_reads_raw_hc53_only_and_ignores_adjusted_columns():
     np.testing.assert_allclose(frame.y, [11.0, 12.5, 14.0, 11.8])
     np.testing.assert_allclose(frame.a, an.elevation_m_to_pio2_deficit_mmhg([100, 100, 2500, 3800]))
     np.testing.assert_allclose(frame.survey_weights, [1.0, 2.0, 1.5, 0.5])
-    assert list(frame.clusters) == ['2023:10', '2023:10', '2023:20', '2023:30']
+    # Persistent physical PSU HV024:UBIGEO:HV001, no year prefix; the year cell is the exposure unit.
+    assert list(frame.clusters) == ['01:150101:10', '01:150101:10', '02:080101:20', '02:080102:30']
+    assert list(frame.exposure_units) == ['2023:01:150101:10', '2023:01:150101:10', '2023:02:080101:20',
+                                          '2023:02:080102:30']
+    assert frame.audit['panel_key'] == 'HV024+UBIGEO+HV001'
     assert list(frame.strata) == ['01', '01', '02', '02']
     assert frame.outcome == 'hb_g_dl' and frame.outcome_kind == 'continuous'
     assert not set(frame.feature_names) & an.PERU_FORBIDDEN_FIELDS
@@ -294,7 +301,11 @@ def test_peru_loader_reads_raw_hc53_only_and_ignores_adjusted_columns():
 def test_peru_loader_pools_years_with_distinct_panel_clusters_and_rejects_bad_recipes():
     frame = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024)})
     assert len(frame.ids) == 8 and len(set(frame.ids)) == 8
-    assert {'2023:10', '2024:10'} <= set(frame.clusters.tolist())
+    # Audit C2: HV001 10 in 2023 and 2024 is one physical PSU; each year keeps its own exposure cell.
+    assert set(frame.clusters.tolist()) == {'01:150101:10', '02:080101:20', '02:080102:30'}
+    assert {'2023:01:150101:10', '2024:01:150101:10'} <= set(frame.exposure_units.tolist())
+    assert frame.audit['n_clusters'] == 3 and frame.audit['n_exposure_units'] == 6
+    assert frame.audit['n_cross_year_psus'] == 3 and frame.audit['n_cross_year_psus_exposure_changed'] == 0
     with pytest.raises(ValueError, match='forbidden'):
         an.load_peru_endes_frame({2023: peru_modules()}, spec={'outcome_field': 'HC57'})
     with pytest.raises(ValueError, match='exposure varies within a cluster'):
@@ -774,7 +785,7 @@ def test_end_to_end_continuous_anchor_with_payload_and_markdown(tmp_path):
     data, support = anchor_inputs(d, y, 'continuous')
     assert 0 < support.n_movers < support.n_targets < len(y)
     q = [linear_q('A6-Q'), ws.QLearner('B0_hist_gbm', ws.gbm_regressor_factory, seed=1103)]
-    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301)]
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
     run = an.run_anchor(data, delta=2.0, q_learners=q, g_learners=g,
                         null_learners=([linear_q('A6-Q', 4409)], [logistic_g('A7-g', 5501)]))
     labels = [c[0] for c in an.ANCHOR_COMBOS] + [an.ANCHOR_NULL_LABEL]
@@ -806,7 +817,7 @@ def test_end_to_end_binary_anchor_uses_classifiers_and_survey_weights():
     y = binary_outcome(d, slope=0.5)
     data, support = anchor_inputs(d, y, 'binary')
     q = [logistic_q('A6-Q'), ws.QLearner('B0_hist_gbm', an.binary_q_factory(ws.gbm_classifier_factory), seed=1103)]
-    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301)]
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
     c_t = d['clusters'][support.supported]
     survey = np.random.default_rng(0).uniform(0.5, 2.0, int(support.supported.sum()))
     schemes = dict(equal_cluster=an.anchor_weights('equal_cluster', c_t),
@@ -1103,7 +1114,7 @@ def test_peru_two_spellings_of_one_household_keep_both_children():
     r6.loc[1, ['HHID', 'HC1']] = ['0001', '20']                  # second child of household 1, now eligible
     frame = an.load_peru_endes_frame({2023: modules})
     assert list(frame.ids) == ['2023:1:1', '2023:1:2', '2023:2:1', '2023:3:1', '2023:5:2']
-    assert list(frame.clusters[:2]) == ['2023:10', '2023:10']
+    assert list(frame.clusters[:2]) == ['01:150101:10', '01:150101:10']
     np.testing.assert_allclose(frame.y[:2], [11.0, 12.0])
     np.testing.assert_allclose(frame.survey_weights[:2], [1.0, 1.0])
 
@@ -1770,3 +1781,994 @@ def test_horvitz_thompson_sampled_counts_denominator_when_target_varies_within_c
     assert float(w_surv[target_clusters == 'B'].sum()) == pytest.approx(100.0)
     with pytest.raises(ValueError, match='below its sampled target count'):
         an.anchor_weights('equal_unit', target_clusters, population_counts=pop, sampled_counts={'A': 10, 'B': 5})
+
+
+# ---------------------------------------------------------------------------
+# Milestone D audit remediation: C2 persistent Peru PSUs, C8 ratio gate and PPS cap
+# ---------------------------------------------------------------------------
+
+def peru_panel_modules(year, n_psu=36, seed=0):
+    """Rotating panel: the same HV001 numbers (and UBIGEO) recur in 2023 and 2024; a few sites change altitude."""
+    rng = np.random.default_rng(seed)
+    r0, r23, r6 = [], [], []
+    for p in range(n_psu):
+        dept = 1 + p % 2
+        altitude = 1000 + 40 * (p // 2) + (35 if (year == 2024 and p % 7 == 0) else 0)   # ~0.66 mmHg apart
+        for h in range(3):
+            hhid = f'{p:03d}{h:02d}'
+            r0.append(dict(HHID=hhid, HV001=str(100 + p), HV005=str(int(rng.integers(500_000, 2_000_000))),
+                           HV024=str(dept), HV040=str(altitude), UBIGEO=f'{dept:02d}{p % 5 + 1:02d}{p % 3 + 1:02d}',
+                           HV009=str(int(rng.integers(2, 8))), HV014='1', HV025=str(1 + p % 2)))
+            r23.append(dict(HHID=hhid, HV270=str(int(rng.integers(1, 6))), HV271=str(int(rng.integers(-200, 300)))))
+            for line in (1, 2):
+                r6.append(dict(HHID=hhid, HC0=str(line), HC1=str(int(rng.integers(6, 59))),
+                               HC53=str(int(rng.integers(95, 140))), HC55='0', HC56='999', HC57='1', HC27=str(line),
+                               HC61='3', HC62='', HC64='1'))
+    return {'RECH0': pd.DataFrame(r0), 'RECH23': pd.DataFrame(r23), 'RECH6': pd.DataFrame(r6)}
+
+
+def test_peru_repeated_cross_year_hv001_never_splits_a_physical_psu_across_folds():
+    frame = an.load_peru_endes_frame({2023: peru_panel_modules(2023), 2024: peru_panel_modules(2024, seed=1)})
+    assert frame.audit['panel_key'] == 'HV024+UBIGEO+HV001'
+    assert frame.audit['n_clusters'] == 36 and frame.audit['n_exposure_units'] == 72
+    assert frame.audit['n_cross_year_psus'] == 36 and frame.audit['n_cross_year_psus_exposure_changed'] == 6
+    assert not any(str(c).startswith(('2023:', '2024:')) for c in frame.clusters)
+    years = np.asarray([i.split(':')[0] for i in frame.ids])
+    for psu in np.unique(frame.clusters):                  # both years of every site share the persistent key
+        assert set(years[frame.clusters == psu]) == {'2023', '2024'}
+    # Outer folds on the persistent key: zero physical PSUs are split across folds.
+    folds = ws.balanced_county_fold_ids(frame.clusters, frame.strata, frame.a, 5)
+    split = [p for p in np.unique(frame.clusters) if len(set(folds[frame.clusters == p])) > 1]
+    assert split == []
+    # The old year-prefixed key dealt the two years of a site to different folds.
+    legacy_folds = ws.balanced_county_fold_ids(frame.exposure_units, frame.strata, frame.a, 5)
+    leaked = [p for p in np.unique(frame.clusters) if len(set(legacy_folds[frame.clusters == p])) > 1]
+    assert len(leaked) > 0
+    # Support classifies year cells but counts distinct physical PSUs; the site's other year is no comparator.
+    support = an.compute_cluster_support(frame.a, frame.strata, frame.clusters, exposure_units=frame.exposure_units,
+                                         delta=2.0, bin_width=2.0)
+    assert support.cluster_support.n_targets > 0
+    via_frame = an.compute_frame_support(frame, delta=2.0, bin_width=2.0)
+    np.testing.assert_array_equal(via_frame.supported, support.supported)
+    np.testing.assert_array_equal(via_frame.moved, support.moved)
+    with pytest.raises(ValueError, match='exposure varies within a cluster'):   # PSU-level exposure is not constant
+        an.compute_cluster_support(frame.a, frame.strata, frame.clusters, delta=2.0, bin_width=2.0)
+    data = an.anchor_inputs_from_frame(frame, support)
+    np.testing.assert_array_equal(data.exposure_units, frame.exposure_units)
+    ws_data = data.to_within_state()
+    np.testing.assert_array_equal(ws_data.counties, frame.clusters)     # folds, inner calibration and SEs use PSUs
+
+
+def test_cluster_support_counts_each_physical_psu_once():
+    # Stratum S: bin 2 is occupied only by PSU P2's two survey years; one site must not replicate a bin.
+    a = np.asarray([1.0, 2.5, 2.6, 2.7, 4.2, 4.4, 7.0])
+    units = np.asarray(['23:P0', '23:P1', '23:P5', '23:P6', '23:P2', '24:P2', '23:P4'])
+    psus = np.asarray(['P0', 'P1', 'P5', 'P6', 'P2', 'P2', 'P4'])
+    strata = np.full(7, 'S')
+    by_unit = an.compute_cluster_support(a, strata, units, delta=2.0, bin_width=2.0, align_destination_to_target=False)
+    by_psu = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0,
+                                        align_destination_to_target=False)
+    p1 = 1                                                    # a = 2.5 (bin 1) shifts into bin 2
+    assert by_unit.supported[p1] and by_psu.supported[p1]     # bin 1 holds P5 and P6
+    assert by_unit.moved[p1] and not by_psu.moved[p1]         # bin 2: two cells, one other physical PSU
+    aligned = an.compute_cluster_support(a, strata, units, delta=2.0, bin_width=2.0)
+    assert not aligned.moved[p1] and aligned.moved_unaligned[p1] and aligned.n_movers_unaligned == by_unit.n_movers
+    with pytest.raises(ValueError, match='more than one physical PSU'):
+        an.cluster_table(np.zeros(7), np.asarray(['u'] * 7), strata, psus=psus)
+
+
+def test_psu_permutation_moves_both_years_of_a_site_together():
+    units = np.asarray([f'{y}:S{s}P{p}' for s in range(2) for p in range(6) for y in (2023, 2024)])
+    psus = np.asarray([u.split(':')[1] for u in units])
+    strata = np.asarray([p[:2] for p in psus])
+    a = np.asarray([10.0 * int(p[1]) + int(p[3]) + (0.5 if u.startswith('2024') else 0.0)
+                    for u, p in zip(units, psus)])
+    a_null, moved = an.permute_cluster_within_stratum(a, np.zeros(len(a), bool), psus, strata, seed=3,
+                                                      exposure_units=units)
+    assert not moved.any()
+    for s in ('S0', 'S1'):
+        m = strata == s
+        assert sorted(a_null[m]) == sorted(a[m])                         # each stratum keeps its cell multiset
+    for p in np.unique(psus):                                            # one donor site per recipient site
+        donor_base = {int(np.floor(v)) for v in a_null[psus == p]}
+        assert len(donor_base) == 1
+        early, late = a_null[(psus == p) & np.char.startswith(units, '2023')], a_null[
+            (psus == p) & np.char.startswith(units, '2024')]
+        assert late[0] - early[0] == pytest.approx(0.5)                  # slot-aligned: the donor's 2024 cell
+    again, _ = an.permute_cluster_within_stratum(a, np.zeros(len(a), bool), psus, strata, seed=3,
+                                                 exposure_units=units)
+    np.testing.assert_array_equal(a_null, again)
+
+
+def test_weighted_pps_cap_draws_the_target_law_deterministically():
+    ids = np.asarray([f'id{i:04d}' for i in range(1000)])
+    w = np.where(np.arange(1000) < 500, 1.0, 9.0)
+    keep, pi = an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='s')
+    assert len(keep) == 100 and np.allclose(pi.sum(), 100.0)
+    np.testing.assert_allclose(pi[:500], 100 * 1.0 / 5000) and np.testing.assert_allclose(pi[500:], 100 * 9.0 / 5000)
+    assert 80 <= int((keep >= 500).sum()) <= 100                        # E = 90: 90% of the target mass is heavy
+    np.testing.assert_array_equal(keep, an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='s')[0])
+    assert set(keep) != set(an.weighted_deterministic_subsample_idx(ids, w, cap=100, salt='t')[0])
+    uniform_hash = ws.deterministic_subsample_idx(ids, 100, 's')
+    assert abs(int((uniform_hash >= 500).sum()) - 50) <= 15              # the old cap ignored the target law
+    big = np.where(np.arange(1000) == 7, 1e6, 1.0)                      # a saturated weight is always kept
+    keep_big, pi_big = an.weighted_deterministic_subsample_idx(ids, big, cap=50, salt='s')
+    assert 7 in keep_big and pi_big[7] == 1.0 and len(keep_big) == 50 and np.allclose(pi_big.sum(), 50.0)
+    # In the weighted origin fit the capped originals are a draw from P_w, then fitted with equal weight.
+    rng = np.random.default_rng(0)
+    F0 = rng.normal(size=(1000, 2))
+    clusters = np.repeat(np.arange(50), 20)
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.4, F0[:10], clusters, w,
+                                                          lambda s: LogisticRegression(), seed=1, ids=ids, cap=100)
+    assert diag['cap_sampling'] == 'weighted_pps_systematic' and diag['weighting'] == 'weighted_pps_cap_uniform'
+    assert diag['n_originals'] == 100 and diag['n_candidates'] == 1000 and np.isfinite(ratio).all()
+
+
+def test_run_anchor_reports_ratio_gates_selection_and_null_distribution_per_scheme(monkeypatch):
+    d = cluster_design(seed=11)
+    y = continuous_outcome(d, effect=0.5)
+    data, _ = anchor_inputs(d, y, 'continuous')
+    g = [logistic_g('A7-g', 2207), logistic_g('B0_gbm_origin', 3301), logistic_g('B0_logit_origin', 4401)]
+    seen = []
+    original = an.fit_weighted_platt_calibrated_origin
+
+    def spy(F0, F1, F_eval, clusters, *args, **kwargs):
+        seen.append(set(np.asarray(clusters).tolist()))
+        return original(F0, F1, F_eval, clusters, *args, **kwargs)
+    monkeypatch.setattr(an, 'fit_weighted_platt_calibrated_origin', spy)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=g,
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g'), ('logit', 'A6-Q', 'B0_logit_origin')],
+                        null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]), n_null_perms=2)
+    assert seen and all(s <= set(d['clusters'].tolist()) for s in seen)  # inner calibration groups are clusters
+    for scheme in ('equal_cluster', 'equal_unit'):
+        gates = run['ratio_gates'][scheme]
+        assert set(gates) == {'A7-g', 'B0_gbm_origin', 'B0_logit_origin'}
+        assert run['selected_g_learner'][scheme] == ws.select_g_learner(gates)['selected_g_learner']
+        assert run['inference_tier'][scheme] in ws.INFERENCE_TIERS
+        w = run['results'][scheme][an.ANCHOR_PRIMARY_LABEL]
+        assert w['ratio_gate'] == gates['A7-g'] and w['g_learner'] == 'A7-g'
+        assert w['inference_tier'] == ('doubly_robust' if gates['A7-g']['passed'] else 'descriptive_plugin_only')
+        assert run['results'][scheme]['logit']['ratio_gate']['learner'] == 'B0_logit_origin'
+        assert gates['A7-g']['platt_slopes'] == [p['slope'] for p in run['platt'][scheme]['A7-g']]
+        o = w['one_step']
+        assert o['se_stratum_cr1_per_mmhg'] >= o['se_cluster_per_mmhg'] and o['df_stratum_cr1'] >= 1.0
+        nd = run['null_distribution'][scheme]
+        assert nd['n_perms'] == 2 and nd['seeds'] == [an.NULL_SEED, an.NULL_SEED + 1]
+        assert nd['draws'][0] == run['results'][scheme][an.ANCHOR_NULL_LABEL]['one_step']['per_mmhg']
+    # Equal-cluster and equal-unit gates use different target laws, so their weighted means differ.
+    assert run['ratio_gates']['equal_cluster']['A7-g']['weighted_mean_r_a'] != pytest.approx(
+        run['ratio_gates']['equal_unit']['A7-g']['weighted_mean_r_a'], rel=1e-9)
+    payload = an.anchor_payload('synthetic', 'y', 'u', run)
+    assert payload['n_null_perms'] == 2 and set(payload['ratio_gates']) == {'equal_cluster', 'equal_unit'}
+    json.dumps(payload, allow_nan=False)
+    md = an.render_anchor_markdown(payload)
+    assert 'Outcome-blind ratio gate' in md and 'inference tier' in md
+
+
+def test_run_anchor_with_panel_exposure_units_folds_and_permutes_physical_psus(monkeypatch):
+    rng = np.random.default_rng(5)
+    ids, units, psus, strata, a = [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            for year in (2023, 2024):
+                cell = base + (0.6 if (year == 2024 and p % 5 == 0) else 0.0)
+                for r in range(4):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(cell)
+    a, units, psus, strata = (np.asarray(v) for v in (a, units, psus, strata))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    data = an.AnchorInputs(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                           target=support.supported, moved=support.moved, exposure_units=units)
+    with pytest.raises(ValueError, match='exposure varies within a cluster'):
+        an.AnchorInputs(ids=data.ids, a=a, y=y, X=X, clusters=psus, strata=strata, target=support.supported,
+                        moved=support.moved)                              # PSU-level constancy is not required
+    calls = []
+    original = an.permute_cluster_within_stratum
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get('exposure_units') is not None)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(an, 'permute_cluster_within_stratum', spy)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')],
+                        null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    assert calls == [True]
+    assert run['n_clusters'] == len(np.unique(psus[data.target])) < run['n_exposure_units']
+    fold_of = dict(zip(run['fits'].target_ids.tolist(), run['fits'].fold_ids.tolist()))
+    target_psus = psus[data.target]
+    target_ids = np.asarray(ids, dtype=object)[data.target]
+    for p in np.unique(target_psus):
+        assert len({fold_of[i] for i in target_ids[target_psus == p]}) == 1
+    res = run['results']['equal_cluster'][an.ANCHOR_PRIMARY_LABEL]
+    assert res['n_clusters'] == run['n_clusters']                         # cluster SEs aggregate physical PSUs
+
+
+
+# ---------------------------------------------------------------------------
+# review-gate round 1 regressions (terra): physical-PSU weights, year-aligned nulls, UBIGEO
+# ---------------------------------------------------------------------------
+
+def test_pooled_peru_years_require_ubigeo_and_a_single_year_may_fall_back():
+    single = an.load_peru_endes_frame({2023: peru_modules(ubigeo=False)})
+    assert single.audit['panel_key'] == 'HV024+HV001'
+    assert list(single.clusters) == ['01:10', '01:10', '02:20', '02:30']
+    with pytest.raises(ValueError, match=r'UBIGEO in every RECH0 module.*\[2024\]'):
+        an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024, ubigeo=False)})
+    with pytest.raises(ValueError, match=r'missing in \[2023, 2024\]'):
+        an.load_peru_endes_frame({2023: peru_modules(2023, ubigeo=False), 2024: peru_modules(2024, ubigeo=False)})
+    # Two different sites sharing HV001 10 across years stay two PSUs once UBIGEO tells them apart.
+    moved_site = peru_modules(2024)
+    moved_site['RECH0'].loc[moved_site['RECH0']['HV001'] == '10', 'UBIGEO'] = '150102'
+    frame = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: moved_site})
+    assert {'01:150101:10', '01:150102:10'} <= set(frame.clusters.tolist())
+
+
+def test_year_aligned_psu_permutation_never_gives_a_2024_only_site_a_2023_exposure():
+    # Stratum S: A and C seen in 2024 only, B and D in 2023 and 2024; every cell has a distinct exposure.
+    units = np.asarray(['2024:A', '2024:C', '2023:B', '2024:B', '2023:D', '2024:D'])
+    psus = np.asarray(['A', 'C', 'B', 'B', 'D', 'D'])
+    a = np.asarray([1.0, 2.0, 30.0, 3.0, 40.0, 4.0])          # 2023 cells are 30 / 40, 2024 cells 1-4
+    strata = np.full(6, 'S')
+    seen_a, seen_b23 = set(), set()
+    for seed in range(40):
+        a_null, _ = an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=seed,
+                                                      exposure_units=units)
+        seen_a.add(a_null[0])
+        seen_b23.add(a_null[2])
+        assert a_null[0] in (1.0, 2.0) and a_null[1] in (1.0, 2.0)          # 2024-only <- 2024-only, same year
+        assert a_null[2] in (30.0, 40.0) and a_null[4] in (30.0, 40.0)      # 2023 cells only ever get 2023 cells
+        donor_of_b = {30.0: 3.0, 40.0: 4.0}[a_null[2]]
+        assert a_null[3] == donor_of_b                                        # B's two years from one donor site
+        assert sorted(a_null) == sorted(a)
+    assert seen_a == {1.0, 2.0} and seen_b23 == {30.0, 40.0}               # the null does permute
+    years = np.asarray([u.split(':')[0] for u in units])
+    explicit, _ = an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                                    exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']),
+                                                    unit_years=years)
+    assert explicit[0] in (1.0, 2.0) and explicit[2] in (30.0, 40.0)
+    with pytest.raises(ValueError, match='pass unit_years'):
+        an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                          exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']))
+    with pytest.raises(ValueError, match='two exposure units in year'):
+        an.permute_cluster_within_stratum(a, np.zeros(6, bool), psus, strata, seed=3,
+                                          exposure_units=np.asarray(['u1', 'u2', 'u3', 'u4', 'u5', 'u6']),
+                                          unit_years=np.full(6, '2024'))
+
+
+def test_default_equal_cluster_weights_count_each_physical_psu_once():
+    rng = np.random.default_rng(8)
+    ids, units, psus, strata, a = [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            years = (2023, 2024) if p % 3 else (2024,)                  # a third of the sites are single-year
+            for year in years:
+                for r in range(3):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(base)
+    a, units, psus, strata = (np.asarray(v) for v in (a, units, psus, strata))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    data = an.AnchorInputs(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                           target=support.supported, moved=support.moved, exposure_units=units)
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')])
+    t = data.target
+    w_psu = an.anchor_weights('equal_cluster', psus[t])
+    mass = pd.Series(w_psu).groupby(psus[t]).sum()
+    np.testing.assert_allclose(mass.to_numpy(), 1.0)                  # 1 per site, sampled in 1 year or 2
+    moved_t = data.moved[t]
+    res = run['results']['equal_cluster'][an.ANCHOR_PRIMARY_LABEL]
+    assert res['delivered_shift_mmhg'] == pytest.approx(2.0 * float(w_psu @ moved_t) / w_psu.sum())
+    w_cell = an.anchor_weights('equal_cluster', units[t])               # the PSU-year weighting it replaces
+    assert not np.allclose(w_psu / w_psu.sum(), w_cell / w_cell.sum())  # two-year sites no longer count twice
+    gate = run['ratio_gates']['equal_cluster']['A7-g']
+    assert gate['weighted_mean_r_a'] == pytest.approx(float(w_psu @ run['r_a']['equal_cluster']['A7-g']) / w_psu.sum())
+
+
+def _monte_carlo_pps(ids, w, labels, cap, k, n_rep=3000):
+    """Inclusion frequencies and mean Horvitz-Thompson cluster masses over ``n_rep`` hashed draws."""
+    _, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='x', groups=labels, min_groups=k,
+                                                            with_design=True)
+    hits, mass = np.zeros(len(w)), {g: 0.0 for g in set(labels.tolist())}
+    for rep in range(n_rep):
+        keep, p = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f'rep{rep}', groups=labels,
+                                                          min_groups=k)
+        np.testing.assert_allclose(p, pi, rtol=1e-12)                 # the design never depends on the draw
+        assert len(keep) == cap and len(set(labels[keep].tolist())) >= k
+        hits[keep] += 1
+        for i in keep:
+            mass[labels[i]] += w[i] / p[i] / n_rep
+    return pi, design, hits / n_rep, mass
+
+
+def test_pps_cluster_floor_never_gives_a_positive_weight_row_pi_zero():
+    """Review round 4 counterexamples (terra): the certainty floor gave cluster 'a' pi = 0; group masses stay exact."""
+    ids = np.arange(8)
+    w = np.repeat([1.00, 1.01, 1.02, 1.03], 2)
+    groups = np.repeat(['a', 'b', 'c', 'd'], 2)
+    keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt='s', groups=groups, min_groups=3,
+                                                               with_design=True)
+    W = np.asarray([w[groups == g].sum() for g in 'abcd'])
+    pi_g = 3 * W / W.sum()                                             # case A: cluster-level PPS of size 3
+    assert design['cap_design'] == 'cluster_pps' and (pi > 0).all() and pi.sum() == pytest.approx(3.0)
+    np.testing.assert_allclose(pi, np.repeat(pi_g, 2) * w / np.repeat(W, 2), rtol=1e-12)
+    for s in range(300):
+        kept = an.weighted_deterministic_subsample_idx(ids, w, cap=3, salt=f's{s}', groups=groups, min_groups=3)[0]
+        assert len(kept) == 3 and len(set(groups[kept])) == 3               # one row from each of 3 clusters
+    ids2 = np.asarray(['a1', 'a2', 'a3', 'b', 'c'])
+    w2 = np.asarray([100.0, 100.0, 100.0, 10.0, 10.0])
+    g2 = np.asarray(['A', 'A', 'A', 'B', 'C'])
+    keep2, pi2 = an.weighted_deterministic_subsample_idx(ids2, w2, cap=3, salt='s', groups=g2, min_groups=3)
+    np.testing.assert_allclose(pi2, [1 / 3, 1 / 3, 1 / 3, 1.0, 1.0], rtol=1e-12)
+    masses = {g: sum(w2[i] / pi2[i] for i in keep2 if g2[i] == g) for g in 'ABC'}
+    assert masses == {'A': pytest.approx(300.0), 'B': pytest.approx(10.0), 'C': pytest.approx(10.0)}
+
+
+def test_pps_cluster_floor_is_horvitz_thompson_unbiased_when_cap_equals_min_groups():
+    rng = np.random.default_rng(5)
+    labels = np.repeat(['G0', 'G1', 'G2', 'G3'], [5, 4, 3, 2])
+    ids = np.asarray([f'r{i:02d}' for i in range(len(labels))])
+    w = rng.uniform(0.5, 2.0, len(labels))
+    pi, design, freq, mass = _monte_carlo_pps(ids, w, labels, cap=3, k=3)
+    assert design['cap_design'] == 'cluster_pps' and (pi > 0).all()
+    assert np.max(np.abs(freq - pi)) < 0.04                             # inclusion frequency = pi
+    for g in set(labels.tolist()):                                      # E[HT mass] = W_g
+        assert mass[g] == pytest.approx(w[labels == g].sum(), rel=0.08)
+
+
+def test_pps_cluster_floor_is_horvitz_thompson_unbiased_when_cap_exceeds_min_groups():
+    rng = np.random.default_rng(6)
+    labels = np.repeat(['G0', 'G1', 'G2', 'G3', 'G4'], [10, 3, 3, 2, 2])
+    ids = np.asarray([f'r{i:02d}' for i in range(len(labels))])
+    scale = np.asarray([5.0, 0.4, 0.37, 0.25, 0.22])[np.searchsorted(['G0', 'G1', 'G2', 'G3', 'G4'], labels)]
+    w = scale * rng.uniform(0.8, 1.2, len(labels))
+    pi, design, freq, mass = _monte_carlo_pps(ids, w, labels, cap=5, k=3)
+    assert design['cap_design'] == 'stratified_floor' and design['n_stratum1_clusters'] == 3
+    assert (pi > 0).all() and pi.sum() == pytest.approx(5.0)
+    quota = {g: pi[labels == g].sum() for g in ('G0', 'G1', 'G2')}     # stratum 1: integer quotas, sum cap_1 = 4
+    assert quota == {'G0': pytest.approx(2.0), 'G1': pytest.approx(1.0), 'G2': pytest.approx(1.0)}
+    assert pi[np.isin(labels, ['G3', 'G4'])].sum() == pytest.approx(1.0)  # stratum 2: cap_2 = 1 slot
+    assert np.max(np.abs(freq - pi)) < 0.04
+    for g in set(labels.tolist()):
+        assert mass[g] == pytest.approx(w[labels == g].sum(), rel=0.08)
+
+
+def test_pps_pre_cap_keeps_every_inner_fold_cluster_of_an_admissible_fold():
+    """Review round 2 counterexample (terra): 7,500 'a' + 7,500 'b' + one 'c' (weight 0.1) at the 15,000 cap."""
+    n = 15_001
+    clusters = np.asarray(['a'] * 7_500 + ['b'] * 7_500 + ['c'])
+    ids = np.asarray([f'id{i:05d}' for i in range(n)])
+    w = np.ones(n)
+    w[-1] = 0.1
+    cap = ws.MAX_G_ORIGINAL_ROWS
+    misses = [s for s in range(12) if 'c' not in set(clusters[an.weighted_deterministic_subsample_idx(
+        ids, w, cap=cap, salt=f's{s}')[0]])]
+    assert misses                                           # without the floor the draw usually drops 'c'
+    for s in misses[:2]:
+        keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt=f's{s}', groups=clusters,
+                                                                   min_groups=3, with_design=True)
+        assert design['cap_design'] == 'stratified_floor' and len(keep) == cap
+        assert set(clusters[keep]) == {'a', 'b', 'c'} and pi[n - 1] == 1.0 and (pi > 0).all()
+        assert sorted([pi[clusters == 'a'].sum(), pi[clusters == 'b'].sum()]) == [pytest.approx(7_499.0),
+                                                                                   pytest.approx(7_500.0)]
+        for g, total in (('a', 7_500.0), ('b', 7_500.0), ('c', 0.1)):     # realized HT masses are exact here
+            kept_g = keep[clusters[keep] == g]
+            assert float(np.sum(w[kept_g] / pi[kept_g])) == pytest.approx(total, rel=1e-12)
+    # A fold with only two clusters: the floor is inactive and the inclusion probabilities are plain PPS.
+    two = np.where(clusters == 'c', 'b', clusters)
+    _, pi_two = an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0', groups=two, min_groups=3)
+    np.testing.assert_allclose(pi_two, an.weighted_deterministic_subsample_idx(ids, w, cap=cap, salt='s0')[1])
+    # End to end: the capped weighted origin fit no longer fails "fewer clusters than inner folds".
+    rng = np.random.default_rng(1)
+    F0 = rng.normal(size=(n, 2))
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:20], clusters, w,
+                                                          lambda s: LogisticRegression(max_iter=300), seed=0,
+                                                          ids=ids, cap=cap)
+    assert diag['cap_design'] == 'stratified_floor' and diag['n_clusters_kept'] == 3 and diag['n_originals'] == cap
+    assert diag['cap_sampling'] == 'weighted_pps_systematic' and np.isfinite(ratio).all() and (ratio > 0).all()
+
+
+def test_colombia_missing_residence_codes_are_unmatched_not_a_type_error():
+    """Review round 3 counterexample: NaN CODPTORE or CODMUNRE raised TypeError (float + str) building the key."""
+    births, exposure = colombia_tables()
+    extra = births.iloc[[0, 0]].copy()
+    extra['CODPTORE'] = [np.nan, '05']
+    extra['CODMUNRE'] = ['001', None]
+    births = pd.concat([births, extra], ignore_index=True)
+    with pytest.raises(ValueError, match='unmatched or ambiguous'):
+        an.load_colombia_dane_frame(births, exposure)
+    frame = an.load_colombia_dane_frame(births, exposure, on_unmatched='drop')
+    assert frame.audit['excluded_unmatched_municipalities'] == {'25999': 1, '<missing>': 2}
+    assert list(frame.clusters) == ['05001', '05001', '11001', '11001']
+
+
+
+def test_pps_saturation_is_exact_and_never_zeroes_a_tiny_weight():
+    """Review round 5 counterexample (terra): 3 * 1 / (3 + 1e-20) rounds to 1.0, saturating every slot."""
+    keep, pi = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1e-20, 1.0, 1.0, 1.0], 3, 'test')
+    assert len(keep) == 3 and (pi > 0).all() and pi[0] == pytest.approx(1e-20, rel=1e-12)
+    assert pi.sum() == pytest.approx(3.0) and (pi <= 1.0).all()
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([1e-20, 1.0, 1.0, 1.0, 10.0]), 4),
+                               [1e-20, 1.0, 1.0, 1.0, 1.0], rtol=1e-12)            # 10 saturates; the rest stay free
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([5.0, 1.0, 1.0, 1.0]), 3), [1.0, 2 / 3, 2 / 3, 2 / 3])
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([1.0, 1.0, 1.0, 1.0]), 2), [0.5] * 4)   # k w == S: free
+    np.testing.assert_allclose(an._pps_inclusion(np.asarray([0.0, 2.0, 3.0]), 5), [0.0, 1.0, 1.0])
+    grouped = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1e-20, 1.0, 1.0, 1.0], 3, 'test',
+                                                      groups=['g1', 'g2', 'g3', 'g4'], min_groups=3)
+    assert len(grouped[0]) == 3 and (grouped[1] > 0).all()
+    with pytest.raises(ValueError, match='whole number'):
+        an._pps_inclusion(np.ones(4), 2.5)
+
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate regressions (terra, astra): exact rational systematic PPS
+# ---------------------------------------------------------------------------
+
+def test_exact_pps_inclusion_is_rational_sums_to_cap_and_is_positive():
+    from fractions import Fraction
+    p = an._pps_inclusion_exact([0.3, 1e-200, 2.0, 0.7, 5.0], 3)
+    assert all(isinstance(v, Fraction) for v in p) and sum(p) == Fraction(3)
+    assert p[2] == p[4] == 1 and all(0 < v <= 1 for v in p)
+    eps = Fraction(1e-200)
+    free = Fraction(0.3) + eps + Fraction(0.7)                         # one slot left after 5.0 and 2.0 saturate
+    assert p[1] == eps / free and p[0] == Fraction(0.3) / free and p[3] == Fraction(0.7) / free
+
+
+def test_cluster_floor_counts_a_cluster_as_guaranteed_only_at_exact_mass_one():
+    """astra: a PSU of exact mass 1 - 2**-32 passed the old >= 1 - 1e-9 shortcut, so the floor never engaged."""
+    from fractions import Fraction
+    e = 2.0 ** -32
+    ids = ['a1', 'a2', 'b1', 'b2', 'c1']
+    w = [10.0, 10.0, (1 + e) / 2, (1 + e) / 2, 1 - e]
+    groups = ['A', 'A', 'B', 'B', 'C']
+    plain = an._pps_inclusion_exact(w, 4)
+    assert plain[4] == Fraction(1 - e) < 1 and float(plain[4]) >= 1 - 1e-9          # the shortcut's blind spot
+    for s in range(100):
+        keep, pi, design = an.weighted_deterministic_subsample_idx(ids, w, 4, f'e{s}', groups=groups, min_groups=3,
+                                                                   with_design=True)
+        assert design['cap_design'] == 'stratified_floor'
+        assert len(keep) == 4 and {groups[i] for i in keep} == {'A', 'B', 'C'}
+    np.testing.assert_allclose(pi, [1.0, 1.0, 0.5, 0.5, 1.0])
+
+
+def test_cluster_pps_conditional_probability_never_underflows():
+    """astra: pi_g * w_i / W_g underflowed to 0 for a 1e-200 singleton; w_i / W_g = 1 is now taken first."""
+    keep, pi, design = an.weighted_deterministic_subsample_idx(list('abcde'), [5., 5., 1., 1., 1e-200], 3, 'case-a',
+                                                               groups=list('AABCD'), min_groups=3, with_design=True)
+    assert design['cap_design'] == 'cluster_pps' and len(keep) == 3 and len({'AABCD'[i] for i in keep}) == 3
+    assert pi[4] > 0 and pi[4] == pytest.approx(1e-200, rel=1e-12) and pi.sum() == pytest.approx(3.0)
+
+
+def test_exact_cumulative_sums_never_draw_a_row_twice():
+    """terra / astra: float cumulative sums gave the 1e-20 last row a zero-width interval and drew duplicates."""
+    for s in range(300):
+        keep, pi = an.weighted_deterministic_subsample_idx(['a', 'b', 'c', 'd'], [1.0, 1.0, 1.0, 1e-20], 3, f't{s}')
+        assert len(keep) == len(set(keep.tolist())) == 3 and (pi > 0).all()
+    rng = np.random.default_rng(11)
+    for trial in range(60):                                # mixed magnitudes, caps near the row count
+        n = 10
+        w = 10.0 ** rng.uniform(-300, 300, n) if trial % 3 == 0 else rng.uniform(0.01, 1.0, n) * (
+            10.0 ** rng.integers(-20, 20, n))
+        w[rng.integers(0, n)] = 0.25 + 2.0 ** -54
+        cap = int(rng.integers(1, n))
+        ids = [f'r{i}' for i in range(n)]
+        exact = an._pps_inclusion_exact(w, cap)
+        assert all(v > 0 for v in exact)
+        if any(float(v) == 0.0 for v in exact):           # below the smallest subnormal: refused, never 0.0
+            with pytest.raises(ValueError, match='underflows float64'):
+                an.weighted_deterministic_subsample_idx(ids, w, cap, f'x{trial}')
+            continue
+        for s in range(10):
+            keep, pi = an.weighted_deterministic_subsample_idx(ids, w, cap, f'x{trial}-{s}')
+            assert len(keep) == len(set(keep.tolist())) == cap and (pi > 0).all()
+        groups = [f'g{i % 4}' for i in range(n)]
+        if cap >= 3:
+            try:
+                keep, _ = an.weighted_deterministic_subsample_idx(ids, w, cap, f'y{trial}', groups=groups,
+                                                                  min_groups=3)
+            except ValueError as exc:                     # a floor-design probability below the subnormal range
+                assert 'underflows float64' in str(exc)
+            else:
+                assert len(keep) == cap and len({groups[i] for i in keep}) >= 3
+
+
+def test_lazy_sha256_start_is_read_exactly_as_far_as_a_comparison_needs():
+    """astra: the start was a 52-bit quantised hash; it is now an exact lazy bit stream compared without rounding."""
+    from fractions import Fraction
+    from hashlib import sha256
+    chunk = [int.from_bytes(sha256(f's:start:{c}'.encode()).digest(), 'big') for c in range(3)]
+    u = an._LazyUniform('s')
+    assert u.below(1, 1) and not u.below(0, 1) and u._bits == 256
+    t = Fraction(chunk[0], 2 ** 256)                       # the lower end of the first dyadic interval: u >= t
+    assert not u.below(t.numerator, t.denominator) and u._bits == 256
+    u512 = (chunk[0] << 256) | chunk[1]
+    lo, hi = Fraction(u512, 2 ** 512), Fraction(u512 + 1, 2 ** 512)   # inside the 256-bit interval: needs chunk 1
+    assert not u.below(lo.numerator, lo.denominator) and u._bits == 512
+    assert u.below(hi.numerator, hi.denominator) and u._bits == 512
+    mid = Fraction(2 * u512 + 1, 2 ** 513)                 # resolved by the first bit of chunk 2
+    assert u.below(mid.numerator, mid.denominator) == (chunk[2] >> 255 == 0) and u._bits == 768
+    again = an._LazyUniform('s')
+    assert again.below(hi.numerator, hi.denominator) and again._bits == 512        # deterministic stream
+    quarter = Fraction(1, 4) + Fraction(1, 2 ** 54)        # no 52-bit quantisation of the comparison
+    assert an._LazyUniform('s').below(quarter.numerator, quarter.denominator) == (Fraction(u512, 2 ** 512) < quarter)
+
+
+def test_run_anchor_null_compares_with_the_same_estimator_on_unpermuted_data():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    combos = [(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    same = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+    refit = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos,
+                          null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    for scheme in ('equal_cluster', 'equal_unit'):
+        nd = same['null_distribution'][scheme]
+        assert nd['observed_label'] == f'combo:{an.ANCHOR_PRIMARY_LABEL}'
+        assert nd['null_observed_per_mmhg'] == nd['observed_per_mmhg']
+        nr = refit['null_distribution'][scheme]
+        assert nr['observed_label'] == 'null_learners_on_unpermuted_data' and nr['primary_label'] == (
+            an.ANCHOR_PRIMARY_LABEL)
+        assert nr['p_two_sided'] == pytest.approx((1 + (abs(nr['draws'][0]) >= abs(nr['null_observed_per_mmhg'])))
+                                                  / 2)
+
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 2 regressions (terra, astra, kimi-k3)
+# ---------------------------------------------------------------------------
+
+def test_weighted_origin_fit_scales_huge_weights_by_their_maximum_first():
+    """terra: w = 1e308 overflowed w.mean() to inf, so w / w.mean() became 0 and left the uniform path."""
+    rng = np.random.default_rng(3)
+    clusters = np.asarray([f'k{c:02d}' for c in rng.integers(0, 15, 300)])
+    F0 = rng.normal(size=(300, 2))
+    F1, F_ev = F0 + np.asarray([0.5, 0.0]), rng.normal(size=(40, 2))
+    big, ones = np.full(len(F0), 1e308), np.ones(len(F0))
+    with np.errstate(over='ignore'):
+        assert not np.isfinite(np.mean(big))                                   # what w / w.mean() divided by
+    r_big, d_big = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, big, lambda s: LogisticRegression(),
+                                                           seed=3)
+    r_one, d_one = an.fit_weighted_platt_calibrated_origin(F0, F1, F_ev, clusters, ones, lambda s: LogisticRegression(),
+                                                           seed=3)
+    assert d_big['weighting'] == d_one['weighting'] == 'uniform'
+    np.testing.assert_array_equal(r_big, r_one)
+
+
+def test_capped_weighted_origin_fit_draws_its_pps_design_from_the_raw_weights(monkeypatch):
+    """astra: the exact PPS design was decided on w / w.mean(), a float64 rescaling of the target weights."""
+    rng = np.random.default_rng(2)
+    n = 400
+    F0 = rng.normal(size=(n, 2))
+    clusters = np.repeat(np.arange(20), 20)
+    ids = np.asarray([f'i{i}' for i in range(n)])
+    raw = rng.uniform(0.2, 3.0, n) * 7.3
+    raw[5] = 0.0
+    seen = []
+    original = an.weighted_deterministic_subsample_idx
+
+    def spy(ids_arg, weights, *args, **kwargs):
+        seen.append(np.asarray(weights, dtype=np.float64).copy())
+        return original(ids_arg, weights, *args, **kwargs)
+    monkeypatch.setattr(an, 'weighted_deterministic_subsample_idx', spy)
+    _, diag = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:10], clusters, raw,
+                                                      lambda s: LogisticRegression(), seed=1, ids=ids, cap=150)
+    assert len(seen) == 1 and seen[0].tobytes() == raw[raw > 0].tobytes()          # bit-for-bit the caller's weights
+    _, diag_scaled = an.fit_weighted_platt_calibrated_origin(F0, F0 + 0.3, F0[:10], clusters, raw * 2.0 ** 20,
+                                                             lambda s: LogisticRegression(), seed=1, ids=ids, cap=150)
+    assert diag_scaled['cap_design'] == diag['cap_design'] and diag_scaled['slope'] == diag['slope']
+
+
+def test_pps_refuses_a_probability_that_underflows_float64():
+    """terra / kimi-k3: weights [1e-300, 1e300] give pi_0 ~ 1e-600, which would be returned as 0.0."""
+    from fractions import Fraction
+    assert 0 < an._pps_inclusion_exact([1e-300, 1e300], 1)[0] < Fraction(5e-324)
+    with pytest.raises(ValueError, match='underflows float64 to 0.0'):
+        an.weighted_deterministic_subsample_idx(['a', 'b'], [1e-300, 1e300], 1, 's')
+
+
+def test_pps_hash_domains_keep_a_row_id_from_colliding_with_the_start():
+    """astra: row id 'systematic-start:0' hashed to the start chunk, so P(row 0 drawn) was 0.4375, not 0.25."""
+    for rid in ('systematic-start:0', 'start:0'):
+        hits = sum(0 in an.weighted_deterministic_subsample_idx([rid, 'other'], [1.0, 3.0], 1, f'salt{s}')[0]
+                   for s in range(4000))
+        assert abs(hits / 4000 - 0.25) < 0.03, (rid, hits)
+
+
+def test_scheme_g_fit_cache_is_keyed_on_the_exact_target_law(monkeypatch):
+    """kimi-k3 / astra: the 12-decimal rounded key shared one g fit between different target laws."""
+    calls = []
+
+    def fake(data, splits, *, target_weights, **kwargs):
+        calls.append(np.asarray(target_weights).copy())
+        return {'g': np.ones(4)}, {'g': np.ones(4)}, {'g': []}
+    monkeypatch.setattr(an, 'fit_weighted_g_cross_fit', fake)
+    w1 = np.array([1.0, 1.0, 1.0, 1.0])
+    schemes = dict(base=w1, tiny=np.array([1 + 1e-13, 1.0, 1.0, 1.0]), ulp44=np.array([1 + 2 ** -44, 1.0, 1.0, 1.0]),
+                   doubled=2 * w1, tripled=3 * w1, fifth=np.full(4, 0.2))
+    assert np.round(schemes['tiny'] / schemes['tiny'].mean(), 12).tobytes() == np.round(w1 / w1.mean(), 12).tobytes()
+    r_a, _, _ = an._scheme_g_fits(None, [], 2.0, [], schemes, [])
+    assert len(calls) == 3                                                      # base (x1, x2, x3, x0.2), tiny, ulp44
+    assert r_a['base'] is r_a['doubled'] is r_a['tripled'] is r_a['fifth']
+    assert r_a['tiny'] is not r_a['base'] and r_a['ulp44'] is not r_a['base'] and r_a['tiny'] is not r_a['ulp44']
+    assert an._target_law_key(np.array([0.2, 0.4])) == an._target_law_key(np.array([1.0, 2.0])) == (1, 2)
+
+
+def test_single_year_peru_all_missing_ubigeo_is_treated_as_absent():
+    """astra: an entirely NaN / blank UBIGEO in a one-year call raised 'missing UBIGEO' instead of falling back."""
+    for blank in (np.nan, '', '  '):
+        modules = peru_modules(2023)
+        modules['RECH0']['UBIGEO'] = blank
+        frame = an.load_peru_endes_frame({2023: modules})
+        assert frame.audit['panel_key'] == 'HV024+HV001' and list(frame.clusters) == ['01:10', '01:10', '02:20',
+                                                                                     '02:30']
+    partly = peru_modules(2023)
+    partly['RECH0'].loc[0, 'UBIGEO'] = np.nan
+    frame_partly = an.load_peru_endes_frame({2023: partly})                     # single year falls back cleanly
+    assert frame_partly.audit['panel_key'] == 'HV024+HV001' and list(frame_partly.clusters) == ['01:10', '01:10', '02:20', '02:30']
+    pooled = {year: peru_modules(year) for year in (2023, 2024)}
+    for m in pooled.values():
+        m['RECH0']['UBIGEO'] = np.nan
+    with pytest.raises(ValueError, match='missing UBIGEO'):                     # pooled years still require codes
+        an.load_peru_endes_frame(pooled)
+
+
+def test_run_anchor_rejects_colliding_combination_labels():
+    """astra: a duplicate label or one equal to ANCHOR_NULL_LABEL could alias the unpermuted comparator."""
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    for combos in ([('x', 'A6-Q', 'A7-g'), ('x', 'A6-Q', 'A7-g')], [(an.ANCHOR_NULL_LABEL, 'A6-Q', 'A7-g')]):
+        with pytest.raises(ValueError, match='label'):
+            an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# deep review-gate round 3 regressions (terra, astra)
+# ---------------------------------------------------------------------------
+
+def _origin_features(n, seed):
+    rng = np.random.default_rng(seed)
+    F0 = rng.normal(size=(n, 2))
+    return F0, F0 + 0.5, rng.normal(size=(3, 2))
+
+
+def test_weighted_origin_fit_routes_only_exactly_uniform_weights_to_the_unweighted_fitter(monkeypatch):
+    """astra: [1 + 2^-42] * 3 + [1] * 3 passed allclose(atol=1e-12) and skipped the weighted PPS design."""
+    w = np.array([1 + 2 ** -42] * 3 + [1.0] * 3)
+    assert np.allclose(w / w.mean(), 1.0, rtol=0.0, atol=1e-12)                     # the old tolerance check
+    F0, F1, Fe = _origin_features(6, 0)
+    clusters, ids = np.asarray(list('abcdef')), np.asarray([f'r{i}' for i in range(6)])
+    pps_weights, uniform_caps = [], []
+    real_pps, real_uniform = an.weighted_deterministic_subsample_idx, an.fit_platt_calibrated_origin
+
+    def spy_pps(*args, **kwargs):
+        pps_weights.append(np.asarray(args[1]).copy())
+        return real_pps(*args, **kwargs)
+
+    def spy_uniform(*args, **kwargs):
+        uniform_caps.append(kwargs.get('cap'))
+        return real_uniform(*args, **kwargs)
+
+    monkeypatch.setattr(an, 'weighted_deterministic_subsample_idx', spy_pps)
+    monkeypatch.setattr(an, 'fit_platt_calibrated_origin', spy_uniform)
+    _, capped = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, lambda s: NoWeightLogit(), seed=0,
+                                                        ids=ids, cap=4, inner_splits=3)
+    assert len(pps_weights) == 1 and np.array_equal(pps_weights[0], w)              # the weighted PPS design ran
+    assert capped['weighting'] != 'uniform' and capped['cap_sampling'] == 'weighted_pps_systematic'
+    _, uncapped = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, lambda s: NoWeightLogit(), seed=0,
+                                                          inner_splits=3)
+    assert uncapped['weighting'] == 'weighted_resample'
+    assert all(cap is None for cap in uniform_caps)                 # never the unweighted fitter's own uniform cap
+    _, same = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, np.full(6, 7.0),
+                                                      lambda s: NoWeightLogit(), seed=0, inner_splits=3)
+    assert same['weighting'] == 'uniform'                                            # exactly uniform: unchanged
+
+
+@pytest.mark.parametrize('case', ['1e300', '2^600'])
+def test_weighted_origin_fit_normalises_weights_within_each_inner_fold(case):
+    """terra / astra: raw / raw.max() before the inner folds rounded every row but the 1e300 one to 0.0, so the
+    folds holding that cluster out drew from all-zero probabilities (NaN) or fitted all-zero sample weights."""
+    from sklearn.neighbors import KNeighborsClassifier
+    if case == '1e300':
+        w, clusters = np.array([1e300] + [1e-300] * 5), np.asarray(list('abcdef'))
+        factories = (lambda s: NoWeightLogit(), lambda s: LogisticRegression(max_iter=1000))
+    else:
+        w, clusters = np.array([2.0 ** 600] + [2.0 ** -475] * 4), np.asarray(list('ABBCC'))
+        factories = (lambda s: KNeighborsClassifier(n_neighbors=2), lambda s: LogisticRegression(max_iter=1000))
+    assert (w[1:] / w.max() == 0.0).all()                                              # the old global pre-division
+    F0, F1, Fe = _origin_features(len(w), 3)
+    ids = np.asarray([f'r{i}' for i in range(len(w))])
+    for factory, mode in zip(factories, ('weighted_resample', 'sample_weight')):
+        ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, clusters, w, factory, seed=0, ids=ids,
+                                                              cap=3, inner_splits=3)
+        assert diag['weighting'] == mode and diag['n_originals'] == 3 and len(diag['inner_folds']) == 3
+        assert np.isfinite(ratio).all() and (ratio > 0).all()
+    # A fold without the huge row sees its own rows' exact ratios (here equal), never the global underflow.
+    from fractions import Fraction
+    residual = [Fraction(float(w[0])), Fraction(float(w[1])) * 2, Fraction(float(w[1])) * 2]
+    np.testing.assert_array_equal(an._relative_weights(residual, np.array([1, 2])), [1.0, 1.0])
+    overall = an._relative_weights(residual)                                         # Platt: every kept row
+    assert overall[0] == overall.max() and (overall[1:] < 1e-300).all()                  # globally negligible
+
+
+def test_weighted_origin_fit_residual_weights_never_overflow():
+    """terra: w / pi overflows float64 for w near the maximum; the exact residual ratio never does."""
+    big = np.finfo(np.float64).max
+    w = np.array([big, big, big / 2, big / 2, big / 4, big / 4])
+    F0, F1, Fe = _origin_features(6, 5)
+    ratio, diag = an.fit_weighted_platt_calibrated_origin(F0, F1, Fe, np.asarray(list('abcdef')), w,
+                                                          lambda s: NoWeightLogit(), seed=0,
+                                                          ids=np.asarray([f'r{i}' for i in range(6)]), cap=4,
+                                                          inner_splits=3)
+    assert np.isfinite(ratio).all() and diag['cap_sampling'] == 'weighted_pps_systematic'
+
+
+def test_peru_canonicalises_codes_and_numbers_before_deduplicating_households():
+    """terra: UBIGEO '010101' and '10101.0' for one household raised a false RECH0 conflict."""
+    def modules_with(repeat_changes):
+        modules = peru_modules()
+        r0 = modules['RECH0']
+        r0['UBIGEO'] = ['010101', '010101', '080101', '080102', '080102']
+        repeat = r0.iloc[[0]].copy().astype(object)
+        for col, value in repeat_changes.items():
+            repeat[col] = value
+        modules['RECH0'] = pd.concat([r0, repeat], ignore_index=True)
+        return modules
+
+    base = an.load_peru_endes_frame({2023: modules_with({})})
+    spelled = modules_with({'UBIGEO': '10101.0', 'HV001': 10.0, 'HV024': '01', 'HV040': '100.0', 'HV005': 1e6})
+    r23, r6 = spelled['RECH23'], spelled['RECH6']
+    spelled['RECH23'] = pd.concat([r23, pd.DataFrame({'HHID': ['2'], 'HV270': ['2.0'], 'HV271': [0.0]})],
+                                  ignore_index=True)
+    child = r6.iloc[[2]].copy().astype(object)
+    child['HC53'], child['HC1'] = '125.0', 30.0
+    spelled['RECH6'] = pd.concat([r6, child], ignore_index=True)
+    frame = an.load_peru_endes_frame({2023: spelled})
+    assert list(frame.ids) == list(base.ids) == ['2023:1:1', '2023:2:1', '2023:3:1', '2023:5:2']
+    assert list(frame.clusters) == list(base.clusters) and frame.clusters[0] == '01:010101:10'
+    np.testing.assert_array_equal(frame.y, base.y)
+    np.testing.assert_array_equal(frame.a, base.a)
+    with pytest.raises(ValueError, match='RECH0 households'):                     # a genuine conflict still raises
+        an.load_peru_endes_frame({2023: modules_with({'UBIGEO': '010102'})})
+
+
+# ---------------------------------------------------------------------------
+# fresh deep review-gate round 1 regressions (terra, astra)
+# ---------------------------------------------------------------------------
+
+def test_anchor_weights_are_normalised_by_their_maximum_first():
+    """terra / astra: w / w.sum() overflowed for 1e308 or 2^1023 weights (sum -> inf, every weight -> 0)."""
+    args = (np.array([0., 0.]), np.array([0., 0.]), np.array([0.2, 0.4]), np.array([1., 1.]), np.array([True, True]),
+            1.0)
+    big = an.per_mmhg_influence(*args, np.array([1e308, 1e308]))
+    unit = an.per_mmhg_influence(*args, np.ones(2))
+    beta, psi, s_bar = big[:3]
+    assert s_bar == 1.0 and beta == pytest.approx(0.3, rel=1e-15) and big[:3] == unit[:3]   # 0.1 + 0.2 in float64
+    for x, y in zip(big[3:], unit[3:]):
+        np.testing.assert_array_equal(x, y)
+    common = ('check', [10., 12.], [9., 11.], [10., 12.], [1., 1.], [0, 1], ['P', 'Q'], [True, True], 1.)
+    s = an.score_anchor_estimate(*common, np.ldexp(np.array([1., 1.5]), 1023))
+    assert s['delivered_shift_mmhg'] == 1.0 and s['one_step']['psi'] == 1.0 and s['one_step']['per_mmhg'] == 1.0
+    small = an.score_anchor_estimate(*common, np.array([2., 3.]))
+    assert s['one_step'] == small['one_step'] and s['hajek_one_step'] == small['hajek_one_step']
+    # The population-weighted deficit helpers divide by the maximum (per area) first as well.
+    z = np.array([0.0, 3000.0, 1000.0, 2000.0])
+    assert an.population_weighted_pio2_deficit(z, [1e308] * 4) == an.population_weighted_pio2_deficit(z, [1.0] * 4)
+    assert an.aggregate_then_transform_pio2_deficit(z, [1e308] * 4) == an.aggregate_then_transform_pio2_deficit(
+        z, [1.0] * 4)
+    by_area = an.population_weighted_pio2_deficit(z, [1e308, 1e308, 1e-300, 1e-300], groups=['A', 'A', 'B', 'B'])
+    assert by_area == an.population_weighted_pio2_deficit(z, [1.0] * 4, groups=['A', 'A', 'B', 'B'])
+
+
+def test_anchor_hajek_influence_has_no_cancellation_for_a_constant_ratio():
+    """Same flaw as within_state's Hajek row score: (r / r_bar)(e - c) - e left a residue for constant r."""
+    y = np.array([70.0] * 5 + [80.0])
+    mu = np.full(6, 70.0)
+    for ratio in (1.0, 0.1):
+        psi, u = an.hajek_influence(y, mu, mu, np.full(6, ratio), np.ones(6))
+        assert psi == 0.0 and (u == 0.0).all()
+
+
+def test_unit_years_are_parsed_as_integer_years():
+    """astra: astype(str) made 2024.0 and '2024' two years (another permutation) and NaN a year 'nan'."""
+    a, psus, strata = np.array([1., 2., 3., 4.]), np.array(list('ABCD')), np.full(4, 'S')
+    units = np.array(['u1', 'u2', 'u3', 'u4'])
+
+    def permute(years):
+        return an.permute_cluster_within_stratum(a, np.zeros(4, bool), psus, strata, seed=3, exposure_units=units,
+                                                 unit_years=years)[0]
+
+    reference = permute(np.array([2024] * 4))
+    mixed = np.array([2024.0, '2024', 2024.0, '2024'], dtype=object)
+    assert len(set(np.asarray(mixed).astype(str).tolist())) == 2                  # the old spelling split
+    for years in (mixed, np.array(['2024', ' 2024 ', '2024.0', 2024], dtype=object)):
+        np.testing.assert_array_equal(permute(years), reference)
+    for bad in ([2024.0, np.nan, 2024.0, np.nan], [2024, None, 2024, 2024], [2024, 2024.5, 2024, 2024],
+                [2024, 'abc', 2024, 2024]):
+        with pytest.raises(ValueError):
+            permute(np.array(bad, dtype=object))
+
+
+def test_run_anchor_null_reuse_requires_the_same_learner_objects():
+    """An equal-by-value twin learner is a different object: the null estimator is refitted, never reused."""
+    from dataclasses import replace
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    assert replace(q) == q and replace(q) is not q
+    combos = [(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')]
+    twin = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos,
+                         null_learners=([replace(q)], [replace(g)]))
+    for scheme in ('equal_cluster', 'equal_unit'):
+        assert twin['null_distribution'][scheme]['observed_label'] == 'null_learners_on_unpermuted_data'
+
+
+# ---------------------------------------------------------------------------
+# round 3 (astra) improvements
+# ---------------------------------------------------------------------------
+
+def test_pps_cap_accepts_any_integral_type():
+    from enum import IntEnum
+
+    class Cap(IntEnum):
+        THREE = 3
+
+    ids, w = np.asarray([f'r{i}' for i in range(8)]), np.linspace(1.0, 2.0, 8)
+    keep, pi = an.weighted_deterministic_subsample_idx(ids, w, 3, 's')
+    for cap in (np.int64(3), np.int32(3), Cap.THREE):
+        k, p = an.weighted_deterministic_subsample_idx(ids, w, cap, 's')
+        np.testing.assert_array_equal(k, keep)
+        np.testing.assert_array_equal(p, pi)
+    for bad in (True, np.bool_(True), 3.0, np.float64(3.0), '3', 0, np.int64(-1)):
+        with pytest.raises(ValueError, match='positive integer'):
+            an.weighted_deterministic_subsample_idx(ids, w, bad, 's')
+
+
+def test_peru_year_keys_are_canonical_integers():
+    """{2023: ..., '2024': ...} could not be sorted (TypeError) and '2024.0' became a year '2024.0'."""
+    reference = an.load_peru_endes_frame({2023: peru_modules(2023), 2024: peru_modules(2024)})
+    for keys in ((2023, '2024'), ('2023.0', 2024.0), (np.int64(2023), ' 2024 ')):
+        frame = an.load_peru_endes_frame({keys[0]: peru_modules(2023), keys[1]: peru_modules(2024)})
+        assert list(frame.ids) == list(reference.ids) and list(frame.clusters) == list(reference.clusters)
+        assert list(frame.exposure_units) == list(reference.exposure_units)
+        assert sorted(frame.audit['years']) == [2023, 2024]
+    with pytest.raises(ValueError, match='repeat'):
+        an.load_peru_endes_frame({2024: peru_modules(2024), '2024': peru_modules(2024)})
+
+
+def test_run_anchor_permutation_draws_rebuild_the_exposure_balanced_folds():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    out = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g],
+                        combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]))
+    ws_data = data.to_within_state()
+    a_null, _ = an.permute_cluster_within_stratum(ws_data.a, ws_data.moved, ws_data.counties, ws_data.states,
+                                                  an.NULL_SEED)
+    expected = ws.balanced_county_fold_ids(ws_data.counties, ws_data.states, a_null, 5)[ws_data.target]
+    np.testing.assert_array_equal(out['null'].fold_ids, expected)
+    assert not np.array_equal(out['fits'].fold_ids, expected)
+
+
+def test_anchor_null_label_is_reserved_only_when_the_null_runs():
+    d = cluster_design(seed=11)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+    combos = [(an.ANCHOR_NULL_LABEL, 'A6-Q', 'A7-g')]
+    out = an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos)
+    assert all(an.ANCHOR_NULL_LABEL in out['results'][scheme] for scheme in ('equal_cluster', 'equal_unit'))
+    with pytest.raises(ValueError, match='label'):
+        an.run_anchor(data, delta=2.0, q_learners=[q], g_learners=[g], combos=combos, null_learners=([q], [g]))
+
+
+# ---------------------------------------------------------------------------
+# finish-line round (sol)
+# ---------------------------------------------------------------------------
+
+def test_integer_codes_treat_serialised_missing_tokens_as_missing():
+    """sol: a CSV round trip writes a missing CODMUNRE as 'NaN', which raised 'non-integer codes'."""
+    codes = an.integer_codes(pd.Series(['001', 'NaN', 'nan', ' None ', 'NA', '<NA>', 'null', '', None]), 'x')
+    assert codes.iloc[0] == '1' and codes.iloc[1:].isna().all()
+    with pytest.raises(ValueError, match='non-integer codes'):
+        an.integer_codes(pd.Series(['1', 'abc']), 'x')
+    births, exposure = colombia_tables()
+    two = births.iloc[[1, 1]].reset_index(drop=True)
+    two.loc[1, 'CODMUNRE'] = 'NaN'
+    frame = an.load_colombia_dane_frame(two, exposure, on_unmatched='drop')
+    assert list(frame.clusters) == ['05001'] and frame.audit['excluded_unmatched_municipalities'] == {'<missing>': 1}
+    for token in ('nan', 'None', '<NA>', 'null'):
+        spelled, blank = births.copy(), births.copy()
+        spelled.loc[0, 'CODMUNRE'], blank.loc[0, 'CODMUNRE'] = token, None
+        a = an.load_colombia_dane_frame(spelled, exposure, on_unmatched='drop')
+        b = an.load_colombia_dane_frame(blank, exposure, on_unmatched='drop')
+        assert list(a.ids) == list(b.ids) and a.audit['excluded_unmatched_municipalities'] == {'25999': 1,
+                                                                                            '<missing>': 1}
+
+
+def _aliased_panel():
+    rng = np.random.default_rng(5)
+    ids, units, psus, strata, a, years = [], [], [], [], [], []
+    for s in range(3):
+        for p in range(24):
+            base = 10.0 * s + rng.uniform(0.0, 8.0)
+            for year in (2023, 2024):
+                for r in range(4):
+                    ids.append(f'{year}:{s}:{p}:{r}')
+                    units.append(f'{year}:S{s}P{p:02d}')
+                    psus.append(f'S{s}P{p:02d}')
+                    strata.append(f'S{s}')
+                    a.append(base + (0.6 if (year == 2024 and p % 5 == 0) else 0.0))
+                    years.append(year)
+    a, units, psus, strata, years = (np.asarray(v) for v in (a, units, psus, strata, years))
+    X = rng.normal(size=(len(a), 2))
+    y = 0.5 * (a % 10.0) + X[:, 0] + rng.normal(0.0, 1.0, len(a))
+    support = an.compute_cluster_support(a, strata, psus, exposure_units=units, delta=2.0, bin_width=2.0)
+    alias = {u: f'cell-{i}' for i, u in enumerate(np.unique(units).tolist())}
+    aliases = np.asarray([alias[u] for u in units.tolist()])
+    common = dict(ids=np.asarray(ids, dtype=object), a=a, y=y, X=X, clusters=psus, strata=strata,
+                  target=support.supported, moved=support.moved)
+    return common, units, aliases, years
+
+
+def test_run_anchor_forwards_explicit_unit_years_to_the_psu_null():
+    """sol: exposure units labelled 'cell-0', ... (not '<year>:<psu>') could not reach the null: no way to pass years."""
+    common, units, aliases, years = _aliased_panel()
+    kw = dict(delta=2.0, q_learners=[linear_q('A6-Q')], g_learners=[logistic_g('A7-g')],
+              combos=[(an.ANCHOR_PRIMARY_LABEL, 'A6-Q', 'A7-g')],
+              null_learners=([linear_q('A6-Q', 7)], [logistic_g('A7-g', 9)]))
+    labelled = an.run_anchor(an.AnchorInputs(exposure_units=units, **common), **kw)
+    aliased = an.AnchorInputs(exposure_units=aliases, **common)
+    with pytest.raises(ValueError, match='pass unit_years'):
+        an.run_anchor(aliased, **kw)
+    on_data = an.run_anchor(an.AnchorInputs(exposure_units=aliases, unit_years=years, **common), **kw)
+    as_argument = an.run_anchor(aliased, unit_years=years, **kw)
+    for run in (on_data, as_argument):
+        for scheme in ('equal_cluster', 'equal_unit'):
+            assert run['null_distribution'][scheme]['draws'] == labelled['null_distribution'][scheme]['draws']
+    with pytest.raises(ValueError, match='unit_years needs exposure_units'):
+        an.AnchorInputs(unit_years=years, **common)
+
+
+def test_single_year_ubigeo_of_missing_tokens_is_treated_as_absent():
+    """terra / sol / kimi-k3: an all-'NA' (or 'nan', 'null', 'N/A', ...) UBIGEO column counted as present."""
+    for token in ('NA', 'nan', ' nAn ', 'null', 'N/A', '<NA>', 'None'):
+        modules = peru_modules(2023)
+        modules['RECH0']['UBIGEO'] = token
+        frame = an.load_peru_endes_frame({2023: modules})
+        assert frame.audit['panel_key'] == 'HV024+HV001' and list(frame.clusters) == ['01:10', '01:10', '02:20',
+                                                                                     '02:30']
+
+
+def test_n_slash_a_is_a_missing_code():
+    """sol: CODPTORE 'N/A' raised 'non-integer codes' instead of being audited as '<missing>'."""
+    assert 'n/a' in an.MISSING_TEXT and an.integer_codes(pd.Series(['N/A', ' n/a ']), 'x').isna().all()
+    births, exposure = colombia_tables()
+    spelled, blank = births.copy(), births.copy()
+    spelled.loc[0, 'CODPTORE'], blank.loc[0, 'CODPTORE'] = 'N/A', None
+    a = an.load_colombia_dane_frame(spelled, exposure, on_unmatched='drop')
+    b = an.load_colombia_dane_frame(blank, exposure, on_unmatched='drop')
+    assert list(a.ids) == list(b.ids) and a.audit['excluded_unmatched_municipalities'] == {'25999': 1, '<missing>': 1}
+
+
+def test_markdown_never_claims_a_null_for_a_combination_labelled_like_the_null():
+    """sol: a no-null run may label a combination ANCHOR_NULL_LABEL; the readout claimed a permutation null ran."""
+    d = cluster_design(seed=11, n_strata=3, clusters_per_stratum=24, rows=5)
+    data, _ = anchor_inputs(d, continuous_outcome(d), 'continuous')
+    run = an.run_anchor(data, delta=2.0, q_learners=[linear_q('lin')], g_learners=[logistic_g('logit')],
+                        combos=[(an.ANCHOR_NULL_LABEL, 'lin', 'logit')])
+    payload = an.anchor_payload('s', 'y', 'u', run)
+    assert payload['null_seed'] is None and payload['null_distribution'] is None
+    md = an.render_anchor_markdown(payload)
+    assert 'no permutation null was run' in md and 'permuted-A null' not in md

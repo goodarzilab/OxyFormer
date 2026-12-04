@@ -1,4 +1,6 @@
-"""Exploratory US county lung cancer and built-in control cancers (``elevcan``, PeerJ 2:e705).
+"""Exploratory US county lung cancer and built-in control cancers (``elevcan``, PeerJ 3:e705).
+
+Data: Simeonov & Himmelstein (2015), PeerJ 3:e705.
 
 Exploratory; certifies no release criterion.
 
@@ -198,9 +200,13 @@ def run_us_lung_spec(
     q_learners: Sequence[QLearner], g_learners: Sequence[GLearner],
     null_learners: tuple[Sequence[QLearner], Sequence[GLearner]] | None = None,
     combos: Sequence[tuple[str, str, str]] = DEFAULT_COMBOS, n_splits: int = 5, null_seed: int = 7701,
-    log: Callable[[str], None] | None = None,
+    n_null_perms: int = 1, log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Support, cross-fit and score one spec; the null runs only when ``spec.run_null`` and learners are given."""
+    """Support, cross-fit and score one spec; the null runs only when ``spec.run_null`` and learners are given.
+
+    Support aligns destination bins with the target-law pool (audit C7); ``n_null_perms`` seeds
+    of the permutation null run (production: 20).
+    """
     validate_us_lung_spec(spec.outcome, spec.covariates)
     needed = [spec.outcome, EXPOSURE_COL, 'county_fips', 'state_fips', *spec.covariates]
     missing = [c for c in needed if c not in df.columns]
@@ -222,12 +228,14 @@ def run_us_lung_spec(
     out = run_within_state(data, delta=spec.delta, county_locs=county_locs, q_learners=q_learners,
                            g_learners=g_learners, null_learners=null_learners if spec.run_null else None,
                            combos=combos, inference_states=geo_states, n_splits=n_splits,
-                           null_seed=null_seed, log=log)
+                           null_seed=null_seed, n_null_perms=n_null_perms, log=log)
     return dict(LABELS, spec=spec._asdict(), n_matched=int(len(sub)), n_targets=support.n_targets,
-                n_movers=support.n_movers, n_states=int(len(np.unique(geo_states[support.supported]))),
+                n_movers=support.n_movers, n_movers_unaligned=support.n_movers_unaligned,
+                n_states=int(len(np.unique(geo_states[support.supported]))),
                 n_strata=int(len(np.unique(states[support.supported]))),
                 delivered_shift_mmhg=float(out['delivered_shift']), results=out['results'], folds=out['folds'],
-                platt=out['platt'])
+                platt=out['platt'], ratio_gates=out['ratio_gates'], selected_g_learner=out['selected_g_learner'],
+                inference_tier=out['inference_tier'], null_distribution=out['null_distribution'])
 
 
 def _fmt(v: float | None, spec: str = '+.3f') -> str:
@@ -235,7 +243,7 @@ def _fmt(v: float | None, spec: str = '+.3f') -> str:
 
 
 def format_us_lung_markdown(runs: Sequence[Mapping[str, Any]]) -> str:
-    """Per-mmHg one-step table with 100 km Conley and state ``CR1 + t(G_eff - 1)`` intervals."""
+    """Per-mmHg one-step table with 100 km Conley and floored, design-df state ``CR1 + t`` intervals."""
     lines = ['# Exploratory US county lung cancer and built-in control cancers (elevcan)', '',
              f'**{EXPLORATORY_NOTE}** Owner authorization card `{OWNER_AUTHORIZATION}`.', '',
              '| Spec | Model | Targets / movers (states) | One-step /mmHg | SE 100 km | SE state CR1 | '

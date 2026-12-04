@@ -1,6 +1,8 @@
 """Offline tests of the exploratory Mexico EDR module: CPU only, synthetic data, no tabicl."""
+import io
 import json
 import math
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -50,7 +52,8 @@ def test_classify_cie10_causes_ranges_and_sex_gating():
         ('I26X', 1, {'all_cause_male'}),
         ('I600', 2, {'stroke', 'all_cause_female'}), ('I69', 9, {'stroke'}), ('I70', 9, set()),
         ('C33', 1, {'lung_cancer', 'all_cause_male'}), ('C349', 9, {'lung_cancer'}), ('C32', 9, set()),
-        ('J40', 9, {'copd'}), ('J47', 9, {'copd'}), ('J48', 9, set()),
+        ('J40', 9, {'copd', 'clrd'}), ('J449', 9, {'copd', 'clrd'}), ('J45', 9, {'clrd'}), ('J47', 9, {'clrd'}),
+        ('J48', 9, set()), ('R00', 9, {'r00_r99'}), ('R99X', 9, {'r00_r99'}), ('S00', 9, set()),
         ('E10', 9, {'diabetes'}), ('E149', 9, {'diabetes'}), ('E15', 9, set()),
         ('C509', 2, {'breast_cancer_f', 'all_cause_female'}), ('C509', 1, {'all_cause_male'}), ('C50', 9, set()),
         ('C61X', 1, {'prostate_cancer_m', 'all_cause_male'}), ('C61', 2, {'all_cause_female'}),
@@ -152,7 +155,7 @@ def test_forbidden_covariates_and_spec_registry():
         mx.validate_mexico_spec('asmr_ihd', ['log_pop', 'LOG_POP'])
     assert len(mx.PRIMARY_COVS) == 24 == len(set(mx.PRIMARY_COVS))
     mx.validate_mexico_spec('asmr_all_cause', mx.PRIMARY_COVS)
-    assert len(mx.MEXICO_SPECS) == 27 == len({s.name for s in mx.MEXICO_SPECS})
+    assert len(mx.MEXICO_SPECS) == 29 == len({s.name for s in mx.MEXICO_SPECS})
     for spec in mx.MEXICO_SPECS:
         mx.validate_mexico_spec(spec.outcome, spec.covariates)
         assert spec.min_age_cov == 0.95
@@ -162,6 +165,27 @@ def test_forbidden_covariates_and_spec_registry():
     assert by_name['all_cause_all2466_d5_c3'].min_pop == 0
     assert (by_name['ihd_d2_c2'].delta, by_name['ihd_d2_c2'].caliper) == (2.0, 2.0)
     assert 'social_security_share' not in by_name['all_cause_drop_health'].covariates
+    # WHO COPD (J40-J44) is primary; CLRD (J40-J47) is its own spec; R00-R99 enters only as a coding diagnostic.
+    assert by_name['copd_d5_c3'].run_null and by_name['copd_d2_c2'].outcome == 'asmr_copd'
+    assert by_name['clrd_d5_c3'].outcome == 'asmr_clrd' and not by_name['clrd_d5_c3'].run_null
+    assert by_name['ill_defined_share_d5_c3'].outcome == 'ill_defined_share'
+    assert not any(s.outcome == 'asmr_r00_r99' for s in mx.MEXICO_SPECS)
+
+
+def test_co_exposure_covariates_pass_and_health_columns_stay_blocked():
+    mx.validate_mexico_spec('asmr_copd', mx.PRIMARY_COVS + mx.CO_EXPOSURE_COVS)
+    mx.validate_mexico_spec('asmr_ihd', ['mean_schooling', 'Biomass_Fuel_Share', ' temp_c', 'PM25_UGM3'])
+    for col in ('pcon_disc', 'ill_defined_share', 'deaths_copd', 'asmriter_ihd'):
+        with pytest.raises(ValueError, match='forbidden'):
+            mx.validate_mexico_spec('asmr_ihd', list(mx.CO_EXPOSURE_COVS) + [col])
+    panel = pd.DataFrame({'muni_id': ['01001', '01002', '02001'], 'x': [1, 2, 3]})
+    co = pd.DataFrame({'muni_id': [1001, 2001], 'biomass_fuel_share': [0.1, 0.4], 'pm25_ugm3': [20.0, 31.0]})
+    joined = mx.attach_co_exposures(panel, co).set_index('muni_id')
+    assert joined.loc['02001', 'biomass_fuel_share'] == 0.4 and np.isnan(joined.loc['01002', 'pm25_ugm3'])
+    with pytest.raises(ValueError, match='not approved co-exposures'):
+        mx.attach_co_exposures(panel, co.assign(pcon_disc=0.1))
+    with pytest.raises(ValueError, match='repeats'):
+        mx.attach_co_exposures(panel, pd.concat([co, co]))
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +295,10 @@ def test_panel_residence_lag_window_cause_aggregation_and_audit(built):
     assert p.loc['01001', ['deaths_ihd', 'deaths_breast_cancer_f', 'deaths_external_accidents',
                            'deaths_all_cause_male', 'deaths_all_cause_female']].tolist() == [1, 1, 1, 2, 2]
     assert p.loc['01002', ['deaths_copd', 'deaths_all_cause_male', 'deaths_all_cause_female']].tolist() == [1, 0, 0]
+    assert p.loc['01002', 'deaths_clrd'] == 1 and p['deaths_r00_r99'].sum() == 0
+    assert p.loc['01001', 'ill_defined_share'] == 0.0 and np.isnan(p.loc['02001', 'ill_defined_share'])
+    assert audit['denominator_source'] == 'INEGI 2020 ITER population x window length'
+    assert not any(c.startswith('asmriter_') for c in panel.columns)        # no CONAPO: ITER is primary
     # Exact direct ASMR from the census bins (both-sex 4100 / 18, sex-specific half of that).
     both, half = 4100 / 18, 4100 / 36
     assert p.loc['01001', 'asmr_ihd'] == pytest.approx(1e5 * W[13] / (both * 5))
@@ -348,14 +376,19 @@ def test_run_mexico_spec_end_to_end_with_mocked_learners():
     assert o['state_inference']['n_states'] == 4 and o['se_state_cr1_per_mmhg'] > 0
     assert len(o['ci95_state_cr1_t_per_mmhg']) == 2
     assert r['cv_tmle']['status'] == 'converged' and np.isfinite(r['cv_tmle']['cv_tmle_per_mmhg'])
+    assert r['cv_tmle']['diagnostic_only'] is True
+    assert o['se_state_cr1_per_mmhg'] >= max(o['se_cluster_per_mmhg'], o['se_sp100_per_mmhg'])
     assert r['loo_state']['n_groups'] == 4
     assert r['loo_state']['min_loo_per_mmhg'] <= o['per_mmhg'] <= r['loo_state']['max_loo_per_mmhg']
-    assert r['confounding_bounds']['method'] == 'cinelli_hazlett_2020'
-    assert r['confounding_bounds']['se_source'] in ('state_cr1', 'conley_sp100')    # 4 states: CR1 df may fall back
-    assert 0 <= r['confounding_bounds']['rv_q1'] <= 1
+    bounds = r['confounding_bounds']
+    assert bounds['method'] == 'dml_riesz_ovb_chernozhukov_2026' and 'rv_q1' not in bounds
+    assert bounds['dml_rv_q1_orth'] is None or 0 <= bounds['dml_rv_q1_orth'] <= 1
+    assert run['inference_tier'] in ws.INFERENCE_TIERS and set(run['ratio_gates']) == {'A7-g'}
+    assert run['null_distribution']['n_perms'] == 1 and run['n_movers_unaligned'] >= run['n_movers']
     assert json.loads(json.dumps(run))['spec']['covariates'] == ['mean_schooling', 'log_pop']
     md = mx.format_mexico_markdown([run])
     assert mx.EXPLORATORY_NOTE in md and '`all_cause_synthetic`' in md and '128 (16)' in md
+    assert 'DML RV_q1' in md and 'CV-TMLE (diag.)' in md
 
     # Outcome-blind exclusion: wild outcomes in the age_cov < 0.95 municipalities change nothing.
     wild = df.copy()
@@ -383,3 +416,211 @@ def test_run_mexico_spec_refuses_forbidden_or_missing_columns_before_fitting():
     with pytest.raises(ValueError, match='missing columns'):
         mx.run_mexico_spec(df, mx.MexicoSpec('bad', 'asmr_all_cause', ('mean_schooling', 'internet_share')),
                            q_learners=q, g_learners=g)
+
+
+# ---------------------------------------------------------------------------
+# CONAPO annual denominators (pure standard library xlsx reader)
+# ---------------------------------------------------------------------------
+
+CONAPO_HEADER = ['CLAVE', 'CLAVE_ENT', 'NOM_ENT', 'NOM_MUN', 'SEXO', 'AÑO'] + [
+    f'POB_{5 * k:02d}_{5 * k + 4:02d}' for k in range(17)] + ['POB_85_mm', 'POB_TOTAL']
+
+
+def _xlsx_bytes(rows, *, sheet_path='worksheets/sheet7.xml'):
+    """A minimal OOXML workbook: shared strings for text, numbers inline; the first sheet at ``sheet_path``."""
+    strings, cells_xml = [], []
+    for r, row in enumerate(rows, start=1):
+        cells = []
+        for c, value in enumerate(row):
+            col = ''
+            k = c + 1
+            while k:
+                k, rem = divmod(k - 1, 26)
+                col = chr(65 + rem) + col
+            if value is None:
+                continue
+            if isinstance(value, str):
+                if value not in strings:
+                    strings.append(value)
+                cells.append(f'<c r="{col}{r}" t="s"><v>{strings.index(value)}</v></c>')
+            else:
+                cells.append(f'<c r="{col}{r}" t="n"><v>{value}</v></c>')
+        cells_xml.append(f'<row r="{r}">{"".join(cells)}</row>')
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr('xl/workbook.xml', f'<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>'
+                                      f'<sheet name="Sheet 1" sheetId="1" r:id="rId9"/></sheets></workbook>')
+        z.writestr('xl/_rels/workbook.xml.rels',
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   f'<Relationship Id="rId9" Type="{rel}/worksheet" Target="{sheet_path}"/></Relationships>')
+        z.writestr('xl/sharedStrings.xml', f'<sst xmlns="{ns}">' + ''.join(
+            f'<si><t>{s}</t></si>' if i % 2 else f'<si><r><t>{s[:1]}</t></r><r><t>{s[1:]}</t></r></si>'
+            for i, s in enumerate(strings)) + '</sst>')
+        z.writestr(f'xl/{sheet_path}',
+                   f'<worksheet xmlns="{ns}"><sheetData>{"".join(cells_xml)}</sheetData></worksheet>')
+    return buf.getvalue()
+
+
+def conapo_zip(tmp_path, years=range(2014, 2021), munis=(1001, 1002, 2001), drop=None,
+               name='00_Republica_mexicana.zip'):
+    rows = [CONAPO_HEADER]
+    for clave in munis:
+        for year in years:
+            for sex, factor in (('HOMBRES', 1.0), ('MUJERES', 1.5)):
+                if drop == (clave, year, sex):
+                    continue
+                ages = [float(clave % 100 + k + (year - 2015) * 10) * factor for k in range(18)]
+                rows.append([clave, clave // 1000, 'Ent', 'Mun', sex, year, *ages, sum(ages)])
+    rows.append([None, None, 'nota', None, None, None])        # trailing note row without a key
+    path = tmp_path / name
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx', _xlsx_bytes(rows))
+        z.writestr('00_Republica_mexicana/4_Descriptor_BD_00_RM.xlsx', b'not used')
+    return path
+
+
+def test_load_conapo_annual_denominators_sums_exact_person_years(tmp_path):
+    path = conapo_zip(tmp_path)
+    long = mx.load_conapo_annual_populations(path, (2015, 2019))
+    assert set(long['year']) == set(range(2015, 2020)) and set(long['sex']) == {'M', 'F'}
+    assert set(long['muni_id']) == {'01001', '01002', '02001'}
+    den = mx.load_conapo_annual_denominators(path, years=(2015, 2019)).set_index('muni_id')
+    assert (den['year_start'] == 2015).all() and (den['n_years'] == 5).all() and den['complete'].all()
+    for k, b in enumerate(mx.AGE_BINS):
+        male = sum(float(1 + k + (y - 2015) * 10) for y in range(2015, 2020))   # muni 01001, factor 1.0
+        assert den.loc['01001', f'{b}_M'] == pytest.approx(male)
+        assert den.loc['01001', f'{b}_F'] == pytest.approx(1.5 * male)
+        assert den.loc['01001', b] == pytest.approx(2.5 * male)
+    assert den.loc['01001', 'pop_py_total'] == pytest.approx(sum(den.loc['01001', list(mx.AGE_BINS)]))
+    # A municipality missing one sex-year never gets a partial-window denominator.
+    partial = mx.load_conapo_annual_denominators(conapo_zip(tmp_path, drop=(1002, 2017, 'MUJERES'), name='p.zip'),
+                                                 years=(2015, 2019)).set_index('muni_id')
+    assert not partial.loc['01002', 'complete'] and partial.loc['01002', list(mx.AGE_BINS)].isna().all()
+    assert partial.loc['01001', 'complete']
+    # The xlsx itself (not zipped) reads the same; a duplicate (muni, year, sex) is refused.
+    xlsx = tmp_path / 'book.xlsx'
+    with zipfile.ZipFile(path) as z:
+        xlsx.write_bytes(z.read('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx'))
+    pd.testing.assert_frame_equal(mx.load_conapo_annual_populations(xlsx, (2015, 2019)), long)
+    dup = tmp_path / 'dup.zip'
+    rows = [CONAPO_HEADER] + [[1001, 1, 'E', 'M', 'HOMBRES', 2016, *([1.0] * 18), 18.0]] * 2
+    with zipfile.ZipFile(dup, 'w') as z:
+        z.writestr('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx', _xlsx_bytes(rows))
+    with pytest.raises(ValueError, match='repeats'):
+        mx.load_conapo_annual_populations(dup)
+    bad = tmp_path / 'bad.zip'
+    with zipfile.ZipFile(bad, 'w') as z:
+        z.writestr('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx', _xlsx_bytes([CONAPO_HEADER[:10]]))
+    with pytest.raises(ValueError, match='age columns'):
+        mx.load_conapo_annual_populations(bad)
+
+
+def test_module_reads_conapo_without_openpyxl():
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = ('import sys, oxyformer.explore.mexico_edr; '
+            'assert "openpyxl" not in sys.modules and "tabicl" not in sys.modules, sorted(sys.modules)')
+    import os
+    env = dict(os.environ, PYTHONPATH=str(Path(mx.__file__).resolve().parents[2]))
+    subprocess.run([sys.executable, '-c', code], check=True, env=env)
+
+
+def test_panel_uses_conapo_person_years_and_keeps_iter_as_sensitivity(tmp_path):
+    path = conapo_zip(tmp_path)
+    windows = [mx.load_conapo_annual_denominators(path, years=(2015, 2019)),
+               mx.load_conapo_annual_denominators(path, years=(2018, 2019))]
+    panel, audit = mx.build_municipality_panel(synthetic_iter(), synthetic_edr(), denominators_df=windows)
+    iter_panel, _ = mx.build_municipality_panel(synthetic_iter(), synthetic_edr())
+    p, it = panel.set_index('muni_id'), iter_panel.set_index('muni_id')
+    den = windows[0].set_index('muni_id')
+    # 01001: one IHD death in bin 13 (male); the both-sex rate uses CONAPO person-years over 2015-2019.
+    assert p.loc['01001', 'asmr_ihd'] == pytest.approx(1e5 * W[13] / den.loc['01001', mx.AGE_BINS[13]])
+    assert p.loc['01001', 'asmr_all_cause_male'] == pytest.approx(
+        1e5 * (W[13] / den.loc['01001', f'{mx.AGE_BINS[13]}_M'] + W[8] / den.loc['01001', f'{mx.AGE_BINS[8]}_M']))
+    late = windows[1].set_index('muni_id')
+    assert p.loc['01001', 'asmr1819_all_cause'] == pytest.approx(1e5 * 2 * W[8] / late.loc['01001', mx.AGE_BINS[8]])
+    for cause in ('ihd', 'all_cause', 'copd'):
+        np.testing.assert_allclose(p[f'asmriter_{cause}'], it[f'asmr_{cause}'], equal_nan=True)
+    assert audit['denominator_source'] == 'CONAPO 1990-2040 annual municipal person-years'
+    assert audit['n_munis_without_denominator'] == 0
+    np.testing.assert_array_equal(p['deaths_all_cause'], it['deaths_all_cause'])
+    with pytest.raises(ValueError, match='needs its own'):
+        mx.build_municipality_panel(synthetic_iter(), synthetic_edr(), denominators_df=windows[0])
+    only_main, _ = mx.build_municipality_panel(synthetic_iter(), synthetic_edr(), denominators_df=windows[0],
+                                               sensitivity_years=None)
+    assert only_main.set_index('muni_id').loc['01001', 'asmr_ihd'] == pytest.approx(p.loc['01001', 'asmr_ihd'])
+    missing = windows[0][windows[0]['muni_id'] != '02001']
+    gap, gap_audit = mx.build_municipality_panel(synthetic_iter(), synthetic_edr(), denominators_df=missing,
+                                                 sensitivity_years=None)
+    assert np.isnan(gap.set_index('muni_id').loc['02001', 'asmr_all_cause'])
+    assert gap_audit['n_munis_without_denominator'] == 1
+
+
+def test_ill_defined_share_counts_r00_r99_deaths():
+    edr = pd.DataFrame({'ENT_RESID': 1, 'MUN_RESID': 1, 'ANIO_OCUR': 2016, 'ANIO_REGIS': 2016, 'EDAD': 4050,
+                        'SEXO': 1, 'CAUSA_DEF': ['R99X', 'I219', 'R54X', 'J440']})
+    panel, audit = mx.build_municipality_panel(synthetic_iter(), [edr])
+    row = panel.set_index('muni_id').loc['01001']
+    assert row['deaths_r00_r99'] == 2 and row['deaths_all_cause'] == 4 and row['ill_defined_share'] == 0.5
+    assert row['deaths_copd'] == 1 and row['deaths_clrd'] == 1
+    assert audit['n_deaths_r00_r99'] == 2 and audit['national_ill_defined_share'] == 0.5
+
+
+def test_conapo_window_with_one_blank_annual_cell_is_incomplete(tmp_path):
+    """Review counterexample (terra): sum(min_count=1) silently summed 4 of 5 years for a blank cell."""
+    rows = [CONAPO_HEADER]
+    for clave in (1001, 1002):
+        for year in range(2015, 2020):
+            for sex in ('HOMBRES', 'MUJERES'):
+                ages = [100.0 + k for k in range(18)]
+                if clave == 1002 and year == 2017 and sex == 'MUJERES':
+                    ages[4] = None                                     # one blank cell in one year
+                rows.append([clave, 1, 'E', 'M', sex, year, *ages, 1.0])
+    path = tmp_path / 'blank.zip'
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('00_Republica_mexicana/1_Grupo_Quinq_00_RM.xlsx', _xlsx_bytes(rows))
+    den = mx.load_conapo_annual_denominators(path, years=(2015, 2019)).set_index('muni_id')
+    assert den.loc['01001', 'complete'] and den.loc['01001', 'P_20A24_F'] == pytest.approx(5 * 104.0)
+    assert not den.loc['01002', 'complete']
+    assert den.loc['01002', [f'{b}{s}' for b in mx.AGE_BINS for s in ('', '_M', '_F')]].isna().all()
+
+
+@pytest.mark.parametrize('key', [1001.0, '1001.0', 1001, '01001', ' 1001 '])
+def test_attach_co_exposures_normalises_numeric_municipality_keys(key):
+    panel = pd.DataFrame({'muni_id': ['01001', '02001']})
+    co = pd.DataFrame({'muni_id': pd.Series([key], dtype=object if isinstance(key, str) else None),
+                       'temp_c': [20.0]})
+    joined = mx.attach_co_exposures(panel, co).set_index('muni_id')
+    assert joined.loc['01001', 'temp_c'] == 20.0 and np.isnan(joined.loc['02001', 'temp_c'])
+    with pytest.raises(ValueError, match='non-integral'):
+        mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': [1001.5], 'temp_c': [20.0]}))
+    with pytest.raises(ValueError, match='non-integral'):
+        mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': [np.nan], 'temp_c': [20.0]}))
+
+
+def test_ill_defined_share_counts_unknown_age_ill_defined_deaths():
+    """Review counterexample (terra): an R99 death of unspecified age (EDAD 4998) vanished from the share."""
+    edr = pd.DataFrame({'ENT_RESID': 1, 'MUN_RESID': 1, 'ANIO_OCUR': 2016, 'ANIO_REGIS': 2016,
+                        'EDAD': [4050, 4998], 'SEXO': 1, 'CAUSA_DEF': ['I219', 'R99X']})
+    panel, audit = mx.build_municipality_panel(synthetic_iter(), [edr])
+    row = panel.set_index('muni_id').loc['01001']
+    assert row['ill_defined_share'] == 0.5 and row['deaths_all_matched'] == 2
+    assert row['deaths_r00_r99'] == 1 and row['deaths_r00_r99_known_age'] == 0
+    assert row['deaths_all_cause'] == 1                                 # ASMR inputs stay known-age only
+    assert audit['n_deaths_r00_r99_unknown_age'] == 1 and audit['national_ill_defined_share'] == 0.5
+
+
+def test_attach_co_exposures_normalises_the_panel_keys_too():
+    """Review round 2 counterexample (terra): float64 keys in both frames raised a float64 / object merge error."""
+    joined = mx.attach_co_exposures(pd.DataFrame({'muni_id': [1001.0]}),
+                                    pd.DataFrame({'muni_id': [1001.0], 'temp_c': [20.0]}))
+    assert joined['muni_id'].tolist() == ['01001'] and joined['temp_c'].tolist() == [20.0]
+    panel = pd.DataFrame({'muni_id': [2001, 1001], 'x': [1.0, 2.0]}, index=[7, 3])
+    out = mx.attach_co_exposures(panel, pd.DataFrame({'muni_id': ['01001'], 'pm25_ugm3': [25.0]}))
+    assert out.index.tolist() == [7, 3] and out['muni_id'].tolist() == ['02001', '01001']   # rows and order kept
+    assert np.isnan(out.loc[7, 'pm25_ugm3']) and out.loc[3, 'pm25_ugm3'] == 25.0 and out['x'].tolist() == [1.0, 2.0]
+    with pytest.raises(ValueError, match='panel: missing or non-integral'):
+        mx.attach_co_exposures(pd.DataFrame({'muni_id': [1001.5]}), pd.DataFrame({'muni_id': [1001], 'temp_c': [1.0]}))
