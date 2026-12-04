@@ -677,6 +677,11 @@ def load_peru_endes_frame(modules_by_year: Mapping[int, Mapping[str, pd.DataFram
         valid = ((status == spec.status_value) & raw_hb.between(30, 250) & age.between(lo, hi)
                  & altitude.between(-50, 5500) & (weight > 0))
         merged = merged.loc[valid].reset_index(drop=True)
+        if len(modules_by_year) == 1 and has_ubigeo and len(merged):
+            m_codes = merged[spec.municipality_field].astype('string').str.strip()
+            if bool(_missing_text(m_codes).all()):
+                has_ubigeo = False
+                panel_key = 'HV024+HV001'
         merged[YEAR_TERM] = float(year)
         merged['_y'] = _numeric(merged[spec.outcome_field]) / spec.hb_divisor
         merged['_a'] = elevation_m_to_pio2_deficit_mmhg(_numeric(merged[spec.exposure_field]).to_numpy(np.float64))
@@ -1292,17 +1297,24 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
         _check(raw_units.shape == raw_psus.shape, 'exposure_units and clusters are misaligned')
         _check(raw_years.shape == raw_units.shape, 'unit_years are misaligned')
         unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
-        # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year (e.g. '2023.0:P' -> '2023:P').
+        # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year (e.g. '2023.0:P' -> '2023:P'),
+        # only when the canonical spelling is not already used as an opaque ID for a different year.
+        raw_years_by_label: dict[str, set[str]] = {}
+        for unit, yr in zip(raw_units.tolist(), unit_years.tolist()):
+            raw_years_by_label.setdefault(str(unit), set()).add(str(yr))
         canon_list = []
         for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
-            unit_s, psu_s = str(unit), str(psu)
+            unit_s, psu_s, yr_s = str(unit), str(psu), str(yr)
             if unit_s.endswith(':' + psu_s) and len(unit_s) > len(psu_s) + 1:
                 pref = unit_s[:-len(psu_s) - 1].strip()
                 if pref and not _missing_text(pd.Series([pref]))[0]:
                     num = pd.to_numeric(pref, errors='coerce')
-                    if pd.notna(num) and np.isfinite(num) and float(num) == float(int(num)) and str(int(num)) == str(yr):
-                        canon_list.append(f'{yr}:{psu_s}')
-                        continue
+                    if pd.notna(num) and np.isfinite(num) and float(num) == float(int(num)) and str(int(num)) == yr_s:
+                        cand = f'{yr_s}:{psu_s}'
+                        existing_yrs = raw_years_by_label.get(cand)
+                        if not existing_yrs or existing_yrs == {yr_s}:
+                            canon_list.append(cand)
+                            continue
             canon_list.append(unit_s)
         canon_units = np.asarray(canon_list, dtype=object)
         table = cluster_table(a, canon_units, strata, psus=clusters)

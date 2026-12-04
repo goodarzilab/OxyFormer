@@ -426,12 +426,13 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     c_max = float(c_active.max())
     a = np.where(active, c_active / c_max, 0.0)
     beta = float(a @ N_t) / float(a @ S_t) * unit
-    # Exact Fraction recheck whenever signed cancellation leaves |numerator| << sum(|terms|).
+    # Exact Fraction recheck whenever signed cancellation leaves |numerator| or |cross-product| << sum(|terms|).
     cancel_g = np.flatnonzero(defined & (np.abs(N_c) <= 1e-8 * abs_N_c) & (abs_N_c > 0))
     cancel_full = abs(float(a @ N_t)) <= 1e-8 * float(a @ abs_N_t) and float(a @ abs_N_t) > 0
     cancel_grp = bool(np.any(active & (np.abs(N_t) <= 1e-8 * abs_N_t) & (abs_N_t > 0)))
+    cancel_u = bool(np.any(active & (np.abs(N_t * S_c - S_t * N_c) <= 1e-8 * (abs_N_t * S_c + S_t * abs_N_c))))
     exact_log_u: np.ndarray | None = None
-    if len(cancel_g) > 0 or cancel_full or cancel_grp:
+    if len(cancel_g) > 0 or cancel_full or cancel_grp or cancel_u:
         from fractions import Fraction
         grp_num = [Fraction(0)] * G
         grp_den = [Fraction(0)] * G
