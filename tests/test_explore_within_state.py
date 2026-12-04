@@ -1209,7 +1209,14 @@ def test_permuted_draws_use_the_observed_delivered_shift_arithmetic():
     moved[np.flatnonzero(target)[0]] = True               # 1 mover
     data = ws.WithinStateInputs(ids=np.asarray([f'r{i}' for i in range(48)], dtype=object), a=a, y=y, X=X,
                                 counties=counties, states=states, target=target, moved=moved)
-    q, g = linear_q('A6-Q'), logistic_g('A7-g')
+
+    class _UnitSlopeQ:
+        def fit(self, F, y_tr):
+            return self
+        def predict(self, F):
+            return np.asarray(F[:, 0], dtype=np.float64)
+
+    q, g = ws.QLearner('A6-Q', lambda _: _UnitSlopeQ(), seed=1), logistic_g('A7-g')
     out = ws.run_within_state(data, delta=1.5, county_locs={}, q_learners=[q], g_learners=[g],
                               combos=[(ws.PRIMARY_LABEL, 'A6-Q', 'A7-g')], null_learners=([q], [g]), n_null_perms=20)
     assert 1.5 * np.asarray([True, False, False, False, False]).mean() != 0.3        # the old divisor
