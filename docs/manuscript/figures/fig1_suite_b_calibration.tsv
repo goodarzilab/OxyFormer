@@ -1,98 +1,49 @@
-panel	series	record	item	quantity	value	unit	note
-A	pipeline_schematic	schematic	oxyformer_v2_pipeline	none	NA		no numerical values
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB1_null_spatial	mean	0.975	proportion	empirical 95% coverage
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB1_null_spatial	ci_low	0.965257479901	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB2_nonlinear_interact	mean	0.978	proportion	empirical 95% coverage
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB2_nonlinear_interact	ci_low	0.968733368607	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB3_sign_changing	mean	0.974	proportion	empirical 95% coverage
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB3_sign_changing	ci_low	0.964105658496	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	0.976	proportion	empirical 95% coverage
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	interval	SB4_flag3_heterosked_spatial	ci_low	0.966412571901	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 certified (state CR1+t, 4/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB1_null_spatial	mean	0.969	proportion	empirical 95% coverage
-B	A6+GBM (state CR1+t, 2/4 FAIL)	interval	SB1_null_spatial	ci_low	0.95838992652	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.982	proportion	empirical 95% coverage
-B	A6+GBM (state CR1+t, 2/4 FAIL)	interval	SB2_nonlinear_interact	ci_low	0.973424377355	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB3_sign_changing	mean	0.979	proportion	empirical 95% coverage
-B	A6+GBM (state CR1+t, 2/4 FAIL)	interval	SB3_sign_changing	ci_low	0.969899528671	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.979	proportion	empirical 95% coverage
-B	A6+GBM (state CR1+t, 2/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.969899528671	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+GBM (state CR1+t, 2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB1_null_spatial	mean	0.897	proportion	empirical 95% coverage
-B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB1_null_spatial	ci_low	0.879810238518	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.919	proportion	empirical 95% coverage
-B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB2_nonlinear_interact	ci_low	0.903371438565	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB3_sign_changing	mean	0.906	proportion	empirical 95% coverage
-B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB3_sign_changing	ci_low	0.889417964285	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.917	proportion	empirical 95% coverage
-B	A6+A7 unadjusted state z (0/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.901218332485	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 unadjusted state z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB1_null_spatial	mean	0.875	proportion	empirical 95% coverage
-B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB1_null_spatial	ci_low	0.856473500666	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.901	proportion	empirical 95% coverage
-B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB2_nonlinear_interact	ci_low	0.884075488583	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB3_sign_changing	mean	0.901	proportion	empirical 95% coverage
-B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB3_sign_changing	ci_low	0.884075488583	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.895	proportion	empirical 95% coverage
-B	A6+A7 100 km Conley z (0/4 FAIL)	interval	SB4_flag3_heterosked_spatial	ci_low	0.877680385773	proportion	one-sided 95% Clopper-Pearson LB95
-B	A6+A7 100 km Conley z (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	mean	1.03721060056	ratio	|bias|/SD=0.0571433242717
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0571433242717	ratio	|bias|/empirical SD
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	mean	1.09748895317	ratio	|bias|/SD=0.0298324803935
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0298324803935	ratio	|bias|/empirical SD
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	mean	1.09354551006	ratio	|bias|/SD=0.0718431017982
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0718431017982	ratio	|bias|/empirical SD
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	mean	1.0739672932	ratio	|bias|/SD=0.0543900850076
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0543900850076	ratio	|bias|/empirical SD
-C	A6+A7 state CR1+t (4/4 PASS) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 state CR1+t (4/4 PASS)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB1_null_spatial	mean	1.06153118243	ratio	|bias|/SD=0.0632082813492
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0632082813492	ratio	|bias|/empirical SD
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB2_nonlinear_interact	mean	1.10646372198	ratio	|bias|/SD=0.0267993183296
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0267993183296	ratio	|bias|/empirical SD
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB3_sign_changing	mean	1.08885127475	ratio	|bias|/SD=0.0343481899709
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0343481899709	ratio	|bias|/empirical SD
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	1.10555263089	ratio	|bias|/SD=0.0130244296252
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0130244296252	ratio	|bias|/empirical SD
-C	A6+GBM state CR1+t (2/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+GBM state CR1+t (2/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	mean	0.795054244817	ratio	|bias|/SD=0.0571433242717
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	effect_size	0.0571433242717	ratio	|bias|/empirical SD
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB1_null_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	mean	0.853796691653	ratio	|bias|/SD=0.0298324803935
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	effect_size	0.0298324803935	ratio	|bias|/empirical SD
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB2_nonlinear_interact	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	mean	0.848541609357	ratio	|bias|/SD=0.0718431017982
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	effect_size	0.0718431017982	ratio	|bias|/empirical SD
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB3_sign_changing	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	mean	0.813461195353	ratio	|bias|/SD=0.0543900850076
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	effect_size	0.0543900850076	ratio	|bias|/empirical SD
-C	A6+A7 100 km Conley (0/4 FAIL) [|bias|/SD]	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
-C	A6+A7 100 km Conley (0/4 FAIL)	summary	SB4_flag3_heterosked_spatial	n	1000	repetitions	n_total=1000
+geometry	scenario	n	series	cov	lb95	rej	rej_ub95	se_sd	hw_zsd	max_t	bias_sd	psi0	verdict	g_eff_design_min	t_dof_min	g_eff_design_median	gate_pass_rate
+usaleep	SB1_null_spatial	1000	a6_a7_cr1	0.945	0.931630251351	0.055	0.0683697486491	0.903737881197	1.0245236723	2.44636137101	0.0161196187988	0	PASS	7.00557472957	6.00557472957	11.4290636504	1
+usaleep	SB1_null_spatial	1000	a6_gbm_cr1	0.94	0.92615085155	0.06	0.0738491484502	0.930876960419	1.00415116996	2.12596880031	0.0276394170277	0	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB1_null_spatial	1000	a6_logit_cr1	0.994	0.988192176996	0.006	0.0118078230038	1.1198049856	1.39011197949	2.43307492895	0.0573581802885	0	FAIL	7.14402419409	6.14402419409	7.14402419409	0
+usaleep	SB1_null_spatial	1000	gbm_gbm_cr1	0.936	0.921784644028	0.064	0.0782153559716	0.915763894337	0.987844775847	2.12596880031	0.0839688311526	0	FAIL	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB1_null_spatial	1000	a6_a7_sp100	0.881	0.862819121501	0.119	0.137180878499	0.793316748574	0.793316748574	1.959964	0.0161196187988	0	FAIL				1
+usaleep	SB1_null_spatial	1000	a6_a7_cluster	0.869	0.85014071299	0.131	0.14985928701	0.767083112844	0.767083112844	1.959964	0.0161196187988	0	FAIL				1
+usaleep	SB2_nonlinear_interact	1000	a6_a7_cr1	0.949	0.936033000232	0.321		0.918816348589	1.04196288261	2.44636137101	0.067704334994	0.049090681875	PASS	7.00557472957	6.00557472957	11.4290636504	1
+usaleep	SB2_nonlinear_interact	1000	a6_gbm_cr1	0.946	0.932729254238	0.384		0.954924321571	1.03011186362	2.12596880031	0.065493182154	0.049090681875	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB2_nonlinear_interact	1000	a6_logit_cr1	0.997	0.992264755282	0.132		1.19625320995	1.48501385424	2.43307492895	0.0934842680209	0.049090681875	FAIL	7.14402419409	6.14402419409	7.14402419409	0
+usaleep	SB2_nonlinear_interact	1000	gbm_gbm_cr1	0.938	0.923965926128	0.414		0.926310779302	0.999251308754	2.12596880031	0.0263162476967	0.049090681875	FAIL	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB2_nonlinear_interact	1000	a6_a7_sp100	0.886	0.868117542291	0.492		0.798023521133	0.798023521133	1.959964	0.067704334994	0.049090681875	FAIL				1
+usaleep	SB2_nonlinear_interact	1000	a6_a7_cluster	0.875	0.856473500666	0.512		0.772423854005	0.772423854005	1.959964	0.067704334994	0.049090681875	FAIL				1
+usaleep	SB3_sign_changing	1000	a6_a7_cr1	0.967	0.95612137947	0.096		0.965583618371	1.09465628584	2.44636137101	0.0136960415647	0.0233351954454	PASS	7.00557472957	6.00557472957	11.4290636504	1
+usaleep	SB3_sign_changing	1000	a6_gbm_cr1	0.947	0.933829360358	0.126		0.971159692764	1.04762670241	2.12596880031	0.0218956070751	0.0233351954454	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB3_sign_changing	1000	a6_logit_cr1	0.986	0.978199868474	0.003		1.2448864995	1.54538661492	2.43307492895	0.71430428164	0.0233351954454	FAIL	7.14402419409	6.14402419409	7.14402419409	0
+usaleep	SB3_sign_changing	1000	gbm_gbm_cr1	0.945	0.931630251351	0.165		0.943199359719	1.01746297486	2.12596880031	0.13869473086	0.0233351954454	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB3_sign_changing	1000	a6_a7_sp100	0.893	0.875552319456	0.203		0.837073966149	0.837073966149	1.959964	0.0136960415647	0.0233351954454	FAIL				1
+usaleep	SB3_sign_changing	1000	a6_a7_cluster	0.871	0.852250263937	0.219		0.80794450601	0.80794450601	1.959964	0.0136960415647	0.0233351954454	FAIL				1
+usaleep	SB4_flag3_heterosked_spatial	1000	a6_a7_cr1	0.967	0.95612137947	0.209		0.946704922841	1.07345214622	2.44636137101	0.0623685369635	0.0426986009191	PASS	7.00557472957	6.00557472957	11.4290636504	1
+usaleep	SB4_flag3_heterosked_spatial	1000	a6_gbm_cr1	0.961	0.949365993205	0.255		0.978516214811	1.05555298865	2.12596880031	0.0432455451019	0.0426986009191	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB4_flag3_heterosked_spatial	1000	a6_logit_cr1	0.993	0.986892284583	0.107		1.14730770953	1.42425351887	2.43307492895	0.235195442097	0.0426986009191	FAIL	7.14402419409	6.14402419409	7.14402419409	0
+usaleep	SB4_flag3_heterosked_spatial	1000	gbm_gbm_cr1	0.947	0.933829360358	0.279		0.948557279668	1.02323562976	2.12596880031	0.0296681670605	0.0426986009191	PASS	16.4574439368	15.4574439368	17.5658367979	1
+usaleep	SB4_flag3_heterosked_spatial	1000	a6_a7_sp100	0.904	0.887279472562	0.337		0.819505084206	0.819505084206	1.959964	0.0623685369635	0.0426986009191	FAIL				1
+usaleep	SB4_flag3_heterosked_spatial	1000	a6_a7_cluster	0.888	0.870239687472	0.361		0.792498148376	0.792498148376	1.959964	0.0623685369635	0.0426986009191	FAIL				1
+mexico	SB1_null_spatial	200	a6_a7_cr1	0.985	0.961690291501	0.015	0.0383097084986	1.05842697829	1.48734769298	4.61989223852	0.240736324153	0	FAIL	2.86325196305	1.86325196305	5.63436377962	0.925
+mexico	SB1_null_spatial	200	a6_gbm_cr1	0.975	0.94815666088	0.025	0.0518433391203	0.989161412734	1.15397442263	2.28653109205	0.0744360683446	0	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB1_null_spatial	200	a6_logit_cr1	0.95	0.916664848934	0.05	0.0833351510664	0.915761991481	1.09160219598	2.33630684212	0.167130138306	0	FAIL	8.44441258864	7.44441258864	8.44441258864	0
+mexico	SB1_null_spatial	200	gbm_gbm_cr1	0.98	0.954819585005	0.02	0.0451804149947	1.0408792772	1.214309462	2.28653109205	0.260638709155	0	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB1_null_spatial	200	a6_a7_sp100	0.94	0.90459858227	0.06	0.0954014177299	0.876457388729	0.876457388729	1.959964	0.240736324153	0	FAIL				0.925
+mexico	SB1_null_spatial	200	a6_a7_cluster	0.92	0.881028225672	0.08	0.118971774328	0.815584145321	0.815584145321	1.959964	0.240736324153	0	FAIL				0.925
+mexico	SB2_nonlinear_interact	200	a6_a7_cr1	0.96	0.928985831384	0.605		0.965713708988	1.35882055966	4.61989223852	0.222214481275	0.0427982939899	FAIL	2.86325196305	1.86325196305	5.63436377962	0.925
+mexico	SB2_nonlinear_interact	200	a6_gbm_cr1	0.955	0.922789024983	0.845		0.950018717492	1.10830981363	2.28653109205	0.113453739645	0.0427982939899	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB2_nonlinear_interact	200	a6_logit_cr1	0.93	0.892732020774	0.91		0.840085059079	1.00139414371	2.33630684212	0.276168957494	0.0427982939899	FAIL	8.44441258864	7.44441258864	8.44441258864	0
+mexico	SB2_nonlinear_interact	200	gbm_gbm_cr1	0.96	0.928985831384	0.675		1.06295449378	1.24006282741	2.28653109205	0.367016789577	0.0427982939899	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB2_nonlinear_interact	200	a6_a7_sp100	0.89	0.846662717758	0.885		0.798211622411	0.798211622411	1.959964	0.222214481275	0.0427982939899	FAIL				0.925
+mexico	SB2_nonlinear_interact	200	a6_a7_cluster	0.87	0.824228632768	0.915		0.732848989287	0.732848989287	1.959964	0.222214481275	0.0427982939899	FAIL				0.925
+mexico	SB3_sign_changing	200	a6_a7_cr1	0.995	0.976501529565	0.015		1.11091410354	1.55418246912	4.61989223852	0.141341543583	-0.00974970752793	FAIL	2.86325196305	1.86325196305	5.63436377962	0.925
+mexico	SB3_sign_changing	200	a6_gbm_cr1	0.97	0.941650239624	0.05		1.09645067259	1.27914010348	2.28653109205	0.0195157265482	-0.00974970752793	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB3_sign_changing	200	a6_logit_cr1	0.985	0.961690291501	0.07		1.10649418398	1.31895786494	2.33630684212	0.148052686601	-0.00974970752793	FAIL	8.44441258864	7.44441258864	8.44441258864	0
+mexico	SB3_sign_changing	200	gbm_gbm_cr1	0.98	0.954819585005	0.06		1.17004765768	1.36499973901	2.28653109205	0.211045860086	-0.00974970752793	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB3_sign_changing	200	a6_a7_sp100	0.905	0.863722235179	0.225		0.8351616063	0.8351616063	1.959964	0.141341543583	-0.00974970752793	FAIL				0.925
+mexico	SB3_sign_changing	200	a6_a7_cluster	0.84	0.791114750376	0.3		0.728765632563	0.728765632563	1.959964	0.141341543583	-0.00974970752793	FAIL				0.925
+mexico	SB4_flag3_heterosked_spatial	200	a6_a7_cr1	0.965	0.935267477863	0.525		0.907717286126	1.27653266416	4.61989223852	0.197099529581	0.0387469202237	FAIL	2.86325196305	1.86325196305	5.63436377962	0.925
+mexico	SB4_flag3_heterosked_spatial	200	a6_gbm_cr1	0.945	0.910603861893	0.805		0.863380230945	1.00723571571	2.28653109205	0.139942468019	0.0387469202237	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB4_flag3_heterosked_spatial	200	a6_logit_cr1	0.97	0.941650239624	0.885		0.86056940804	1.02581179865	2.33630684212	0.208856416918	0.0387469202237	FAIL	8.44441258864	7.44441258864	8.44441258864	0
+mexico	SB4_flag3_heterosked_spatial	200	gbm_gbm_cr1	0.945	0.910603861893	0.645		0.957139977587	1.11661761042	2.28653109205	0.363244335351	0.0387469202237	FAIL	9.41112722501	8.41112722501	9.41112722501	1
+mexico	SB4_flag3_heterosked_spatial	200	a6_a7_sp100	0.8	0.747750467992	0.875		0.7564235226	0.7564235226	1.959964	0.197099529581	0.0387469202237	FAIL				0.925
+mexico	SB4_flag3_heterosked_spatial	200	a6_a7_cluster	0.785	0.731680937372	0.895		0.703805195322	0.703805195322	1.959964	0.197099529581	0.0387469202237	FAIL				0.925
