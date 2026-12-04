@@ -1,85 +1,19 @@
-panel	series	record	item	quantity	value	unit	note
-A	A6+A7 (eq-cluster) [stratum CR1+t]	interval	peru_hb	ci_low	0.0116811101995	g/dL/mmHg	25-dept CR1+t 95% CI
-A	A6+A7 (eq-cluster) [stratum CR1+t]	interval	peru_hb	ci_high	0.0534155862907	g/dL/mmHg	25-dept CR1+t 95% CI
-A	A6+A7 (eq-cluster)	summary	peru_hb	effect_size	0.0325483482451	g/dL/mmHg	G_eff=30.1337066107
-A	A6+A7 (eq-cluster)	interval	peru_hb	ci_low	0.0216428230401	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (eq-cluster)	interval	peru_hb	ci_high	0.0434538734501	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (eq-cluster)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
-A	A6+GBM (eq-cluster)	summary	peru_hb	effect_size	0.0315421839441	g/dL/mmHg	G_eff=14.7799069409
-A	A6+GBM (eq-cluster)	interval	peru_hb	ci_low	0.0160579410008	g/dL/mmHg	PSU cluster 95% CI
-A	A6+GBM (eq-cluster)	interval	peru_hb	ci_high	0.0470264268873	g/dL/mmHg	PSU cluster 95% CI
-A	A6+GBM (eq-cluster)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
-A	A6+A7 (eq-child) [stratum CR1+t]	interval	peru_hb	ci_low	0.00989728612435	g/dL/mmHg	25-dept CR1+t 95% CI
-A	A6+A7 (eq-child) [stratum CR1+t]	interval	peru_hb	ci_high	0.0571023789467	g/dL/mmHg	25-dept CR1+t 95% CI
-A	A6+A7 (eq-child)	summary	peru_hb	effect_size	0.0334998325355	g/dL/mmHg	G_eff=13.0543915514
-A	A6+A7 (eq-child)	interval	peru_hb	ci_low	0.0199018360791	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (eq-child)	interval	peru_hb	ci_high	0.047097828992	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (eq-child)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
-A	A6+A7 (survey HV005)	summary	peru_hb	effect_size	0.030169029914	g/dL/mmHg	G_eff=3.60253284048
-A	A6+A7 (survey HV005)	interval	peru_hb	ci_low	0.0147191280604	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (survey HV005)	interval	peru_hb	ci_high	0.0456189317675	g/dL/mmHg	PSU cluster 95% CI
-A	A6+A7 (survey HV005)	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
-A	NULL permuted-A	summary	peru_hb	effect_size	-0.000573921043911	g/dL/mmHg	G_eff=22.2842894627
-A	NULL permuted-A	interval	peru_hb	ci_low	-0.0115418539298	g/dL/mmHg	PSU cluster 95% CI
-A	NULL permuted-A	interval	peru_hb	ci_high	0.010394011842	g/dL/mmHg	PSU cluster 95% CI
-A	NULL permuted-A	summary	peru_hb	n	25075	children	4267 PSUs, 25 depts
-B	Colombia A6+A7 (1-step) [stratum CR1+t]	interval	birthweight	ci_low	-5.8065042992	g/mmHg	stratum CR1+t 95% CI
-B	Colombia A6+A7 (1-step) [stratum CR1+t]	interval	birthweight	ci_high	-2.97908814774	g/mmHg	stratum CR1+t 95% CI
-B	Colombia A6+A7 (1-step)	summary	birthweight	effect_size	-4.39279622347	g/mmHg	1step
-B	Colombia A6+A7 (1-step)	interval	birthweight	ci_low	-5.27596555412	g/mmHg	cluster 95% CI
-B	Colombia A6+A7 (1-step)	interval	birthweight	ci_high	-3.50962689282	g/mmHg	cluster 95% CI
-B	Colombia A6+A7 (1-step)	summary	birthweight	n	128839	births	target births
-B	Colombia A6+A7 (CV-TMLE)	summary	birthweight	effect_size	-4.14536014975	g/mmHg	tmle
-B	Colombia A6+A7 (CV-TMLE)	interval	birthweight	ci_low	-5.0634820607	g/mmHg	cluster 95% CI
-B	Colombia A6+A7 (CV-TMLE)	interval	birthweight	ci_high	-3.2272382388	g/mmHg	cluster 95% CI
-B	Colombia A6+A7 (CV-TMLE)	summary	birthweight	n	128839	births	target births
-B	Colombia A6+GBM [stratum CR1+t]	interval	birthweight	ci_low	-6.0163736719	g/mmHg	stratum CR1+t 95% CI
-B	Colombia A6+GBM [stratum CR1+t]	interval	birthweight	ci_high	-1.53147341991	g/mmHg	stratum CR1+t 95% CI
-B	Colombia A6+GBM	summary	birthweight	effect_size	-3.7739235459	g/mmHg	1step
-B	Colombia A6+GBM	interval	birthweight	ci_low	-4.80035144288	g/mmHg	cluster 95% CI
-B	Colombia A6+GBM	interval	birthweight	ci_high	-2.74749564892	g/mmHg	cluster 95% CI
-B	Colombia A6+GBM	summary	birthweight	n	128839	births	target births
-B	Colombia NULL	summary	birthweight	effect_size	-0.491223188882	g/mmHg	1step
-B	Colombia NULL	interval	birthweight	ci_low	-1.11023483395	g/mmHg	cluster 95% CI
-B	Colombia NULL	interval	birthweight	ci_high	0.127788456184	g/mmHg	cluster 95% CI
-B	Colombia NULL	summary	birthweight	n	128839	births	target births
-B	Ecuador A6+A7 (1-step)	summary	birthweight	effect_size	-2.47647924769	g/mmHg	1step
-B	Ecuador A6+A7 (1-step)	interval	birthweight	ci_low	-4.5718859874	g/mmHg	cluster 95% CI
-B	Ecuador A6+A7 (1-step)	interval	birthweight	ci_high	-0.381072507976	g/mmHg	cluster 95% CI
-B	Ecuador A6+A7 (1-step)	summary	birthweight	n	103753	births	target births
-B	Ecuador A6+A7 (CV-TMLE)	summary	birthweight	effect_size	-3.33595458042	g/mmHg	tmle
-B	Ecuador A6+A7 (CV-TMLE)	interval	birthweight	ci_low	-5.42837443891	g/mmHg	cluster 95% CI
-B	Ecuador A6+A7 (CV-TMLE)	interval	birthweight	ci_high	-1.24353472192	g/mmHg	cluster 95% CI
-B	Ecuador A6+A7 (CV-TMLE)	summary	birthweight	n	103753	births	target births
-B	Ecuador A6+GBM	summary	birthweight	effect_size	-3.61831076016	g/mmHg	1step
-B	Ecuador A6+GBM	interval	birthweight	ci_low	-5.54550731211	g/mmHg	cluster 95% CI
-B	Ecuador A6+GBM	interval	birthweight	ci_high	-1.69111420821	g/mmHg	cluster 95% CI
-B	Ecuador A6+GBM	summary	birthweight	n	103753	births	target births
-B	Ecuador NULL	summary	birthweight	effect_size	2.59406374937	g/mmHg	1step
-B	Ecuador NULL	interval	birthweight	ci_low	-2.69720407594	g/mmHg	cluster 95% CI
-B	Ecuador NULL	interval	birthweight	ci_high	7.88533157468	g/mmHg	cluster 95% CI
-B	Ecuador NULL	summary	birthweight	n	103753	births	target births
-C	Colombia LBW (<2.5 kg) A6+A7	summary	binary_birth	effect_size	0.0840774993419	pp/mmHg	G_eff=43.6449626317
-C	Colombia LBW (<2.5 kg) A6+A7	interval	binary_birth	ci_low	0.0361278954953	pp/mmHg	cluster 95% CI
-C	Colombia LBW (<2.5 kg) A6+A7	interval	binary_birth	ci_high	0.132027103189	pp/mmHg	cluster 95% CI
-C	Colombia LBW (<2.5 kg) A6+A7	summary	binary_birth	n	128839	births	target births
-C	Colombia LBW A6+GBM	summary	binary_birth	effect_size	0.0793165681639	pp/mmHg	G_eff=36.2921073959
-C	Colombia LBW A6+GBM	interval	binary_birth	ci_low	0.0281703279538	pp/mmHg	cluster 95% CI
-C	Colombia LBW A6+GBM	interval	binary_birth	ci_high	0.130462808374	pp/mmHg	cluster 95% CI
-C	Colombia LBW A6+GBM	summary	binary_birth	n	128839	births	target births
-C	Colombia LBW NULL	summary	binary_birth	effect_size	0.0175743109597	pp/mmHg	G_eff=58.3465526091
-C	Colombia LBW NULL	interval	binary_birth	ci_low	-0.00691520609667	pp/mmHg	cluster 95% CI
-C	Colombia LBW NULL	interval	binary_birth	ci_high	0.0420638280161	pp/mmHg	cluster 95% CI
-C	Colombia LBW NULL	summary	binary_birth	n	128839	births	target births
-C	Ecuador LBW (<2.5 kg) A6+A7	summary	binary_birth	effect_size	0.0652463008834	pp/mmHg	G_eff=19.4521040377
-C	Ecuador LBW (<2.5 kg) A6+A7	interval	binary_birth	ci_low	0.00253574736864	pp/mmHg	cluster 95% CI
-C	Ecuador LBW (<2.5 kg) A6+A7	interval	binary_birth	ci_high	0.127956854398	pp/mmHg	cluster 95% CI
-C	Ecuador LBW (<2.5 kg) A6+A7	summary	binary_birth	n	103753	births	target births
-C	Ecuador LBW NULL	summary	binary_birth	effect_size	-0.0156211218644	pp/mmHg	G_eff=10.4401016314
-C	Ecuador LBW NULL	interval	binary_birth	ci_low	-0.15571973954	pp/mmHg	cluster 95% CI
-C	Ecuador LBW NULL	interval	binary_birth	ci_high	0.124477495811	pp/mmHg	cluster 95% CI
-C	Ecuador LBW NULL	summary	binary_birth	n	103753	births	target births
-C	Colombia VLBW (<1.5 kg) A6+A7	summary	binary_birth	effect_size	-0.00678493855416	pp/mmHg	G_eff=29.5399176362
-C	Colombia VLBW (<1.5 kg) A6+A7	interval	binary_birth	ci_low	-0.0201515420292	pp/mmHg	cluster 95% CI
-C	Colombia VLBW (<1.5 kg) A6+A7	interval	binary_birth	ci_high	0.00658166492092	pp/mmHg	cluster 95% CI
-C	Colombia VLBW (<1.5 kg) A6+A7	summary	binary_birth	n	128839	births	target births
+panel	label	units	tier	selected_g	est	ci_lo	ci_hi	n_targets
+A_peru	Child Hb (equal PSU)*	g/dL/mmHg	descriptive_plugin_only		0.0337470784203	0.0216776009998	0.0458165558407	24319
+A_peru	Child Hb (equal child)*	g/dL/mmHg	descriptive_plugin_only		0.0346891783751	0.0248246009553	0.0445537557949	24319
+A_peru	Child Hb + HV226 fuel*	g/dL/mmHg	descriptive_plugin_only		0.0338995717928	0.0214343975014	0.0463647460843	24319
+A_peru	Women 15-49 Hb (all)*	g/dL/mmHg	descriptive_plugin_only		0.0476545272889	0.0375587369409	0.0577503176369	45983
+A_peru	Women Hb (V104 ≥ 5 yr)*	g/dL/mmHg	descriptive_plugin_only		0.0438152099018	0.0336282950973	0.0540021247064	36563
+A_peru	Adult SBP (mmHg)*	mmHg/mmHg	descriptive_plugin_only		-0.0581027135696	-0.161002334321	0.0447969071813	42008
+A_peru	Adult DBP (mmHg)*	mmHg/mmHg	descriptive_plugin_only		0.041858448003	-0.0278294326865	0.111546328693	42008
+B_birthweight	Colombia all (equal unit, DR)	g/mmHg	doubly_robust	B0_gbm_origin	-3.19060539455	-5.91242032801	-0.468790461083	128839
+B_birthweight	Colombia all (equal muni)*	g/mmHg	descriptive_plugin_only		-4.65260045722	-5.59297811252	-3.71222280192	128839
+B_birthweight	Colombia singletons (muni)*	g/mmHg	descriptive_plugin_only		-4.50891102145	-5.31573172135	-3.70209032156	128147
+B_birthweight	Colombia + temp/PM2.5 (unit)*	g/mmHg	descriptive_plugin_only		-5.07053366495	-9.27413420932	-0.866933120584	128839
+B_birthweight	Ecuador exact g (B0_logit, DR)	g/mmHg	doubly_robust	B0_logit_origin	-3.49698348383	-5.57554585327	-1.41842111438	103753
+B_birthweight	Ecuador 500g mid (B0_logit, DR)	g/mmHg	doubly_robust	B0_logit_origin	-4.16112029403	-5.9624863078	-2.35975428026	103753
+C_binary_lbw	Colombia LBW (unit, DR 1-step)	prob/mmHg	doubly_robust	B0_gbm_origin	0.00176495588928	-0.000471947354893	0.00400185913345	128839
+C_binary_lbw	Colombia LBW (WI-logistic TMLE)	prob/mmHg	doubly_robust	B0_gbm_origin	0.00218091599249	0.0003806860094	0.00398114597558	128839
+C_binary_lbw	Colombia LBW singletons*	prob/mmHg	descriptive_plugin_only		0.000819337243098	0.000427848706846	0.00121082577935	128147
+C_binary_lbw	Colombia VLBW (unit, DR)	prob/mmHg	doubly_robust	B0_gbm_origin	3.99729300009e-05	-0.00042152143035	0.000501467290352	128839
+C_binary_lbw	Ecuador LBW (B0_logit, DR)	prob/mmHg	doubly_robust	B0_logit_origin	0.000860890773506	0.000330652326061	0.00139112922095	103753

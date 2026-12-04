@@ -1,96 +1,19 @@
-panel	series	record	item	quantity	value	unit	note
-A	Lung: within-state d2 c2 (primary) [state CR1+t]	interval	lung_within_state_d2_c2	ci_low	-1.75281866852	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: within-state d2 c2 (primary) [state CR1+t]	interval	lung_within_state_d2_c2	ci_high	0.428861910056	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: within-state d2 c2 (primary)	summary	lung_within_state_d2_c2	effect_size	-0.66197837923	cases/100k/mmHg	G_eff=35.9485133463
-A	Lung: within-state d2 c2 (primary)	interval	lung_within_state_d2_c2	ci_low	-1.28412254055	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d2 c2 (primary)	interval	lung_within_state_d2_c2	ci_high	-0.0398342179058	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d2 c2 (primary)	summary	lung_within_state_d2_c2	n	1221	counties	n_states=35
-A	Lung: within-state d5 c3 [state CR1+t]	interval	lung_within_state_d5_c3	ci_low	-1.51578486998	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: within-state d5 c3 [state CR1+t]	interval	lung_within_state_d5_c3	ci_high	0.243067087274	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: within-state d5 c3	summary	lung_within_state_d5_c3	effect_size	-0.636358891355	cases/100k/mmHg	G_eff=63.0532632123
-A	Lung: within-state d5 c3	interval	lung_within_state_d5_c3	ci_low	-0.957183662099	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d5 c3	interval	lung_within_state_d5_c3	ci_high	-0.315534120611	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: within-state d5 c3	summary	lung_within_state_d5_c3	n	1216	counties	n_states=34
-A	Lung: national no-FE d5 c3 [state CR1+t]	interval	lung_national_no_fe_d5_c3	ci_low	-1.26068687243	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: national no-FE d5 c3 [state CR1+t]	interval	lung_national_no_fe_d5_c3	ci_high	-0.394790938662	cases/100k/mmHg	state CR1+t 95% CI
-A	Lung: national no-FE d5 c3	summary	lung_national_no_fe_d5_c3	effect_size	-0.827738905546	cases/100k/mmHg	G_eff=18.7233331549
-A	Lung: national no-FE d5 c3	interval	lung_national_no_fe_d5_c3	ci_low	-0.996318022487	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: national no-FE d5 c3	interval	lung_national_no_fe_d5_c3	ci_high	-0.659159788606	cases/100k/mmHg	100 km Conley 95% CI
-A	Lung: national no-FE d5 c3	summary	lung_national_no_fe_d5_c3	n	2054	counties	n_states=46
-A	Male lung (within-state d2 c2) [state CR1+t]	interval	male_lung_within_state_d2_c2	ci_low	-3.41034745465	cases/100k/mmHg	state CR1+t 95% CI
-A	Male lung (within-state d2 c2) [state CR1+t]	interval	male_lung_within_state_d2_c2	ci_high	0.515708495834	cases/100k/mmHg	state CR1+t 95% CI
-A	Male lung (within-state d2 c2)	summary	male_lung_within_state_d2_c2	effect_size	-1.44731947941	cases/100k/mmHg	G_eff=20.9011496855
-A	Male lung (within-state d2 c2)	interval	male_lung_within_state_d2_c2	ci_low	-2.50759187631	cases/100k/mmHg	100 km Conley 95% CI
-A	Male lung (within-state d2 c2)	interval	male_lung_within_state_d2_c2	ci_high	-0.387047082513	cases/100k/mmHg	100 km Conley 95% CI
-A	Male lung (within-state d2 c2)	summary	male_lung_within_state_d2_c2	n	1177	counties	n_states=33
-A	Female lung (within-state d2 c2) [state CR1+t]	interval	female_lung_within_state_d2_c2	ci_low	-1.61004044601	cases/100k/mmHg	state CR1+t 95% CI
-A	Female lung (within-state d2 c2) [state CR1+t]	interval	female_lung_within_state_d2_c2	ci_high	0.675227309113	cases/100k/mmHg	state CR1+t 95% CI
-A	Female lung (within-state d2 c2)	summary	female_lung_within_state_d2_c2	effect_size	-0.467406568449	cases/100k/mmHg	G_eff=13.4808974233
-A	Female lung (within-state d2 c2)	interval	female_lung_within_state_d2_c2	ci_low	-1.23671451158	cases/100k/mmHg	100 km Conley 95% CI
-A	Female lung (within-state d2 c2)	interval	female_lung_within_state_d2_c2	ci_high	0.301901374683	cases/100k/mmHg	100 km Conley 95% CI
-A	Female lung (within-state d2 c2)	summary	female_lung_within_state_d2_c2	n	1101	counties	n_states=31
-A	Neg. control: breast cancer [state CR1+t]	interval	breast_negctrl_d2_c2	ci_low	-0.586456248793	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: breast cancer [state CR1+t]	interval	breast_negctrl_d2_c2	ci_high	1.18788275239	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: breast cancer	summary	breast_negctrl_d2_c2	effect_size	0.300713251799	cases/100k/mmHg	G_eff=40.4681930936
-A	Neg. control: breast cancer	interval	breast_negctrl_d2_c2	ci_low	-0.516496626236	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: breast cancer	interval	breast_negctrl_d2_c2	ci_high	1.11792312983	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: breast cancer	summary	breast_negctrl_d2_c2	n	1201	counties	n_states=35
-A	Neg. control: prostate cancer [state CR1+t]	interval	prostate_negctrl_d2_c2	ci_low	-8.18015971514	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: prostate cancer [state CR1+t]	interval	prostate_negctrl_d2_c2	ci_high	9.94606877456	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: prostate cancer	summary	prostate_negctrl_d2_c2	effect_size	0.882954529711	cases/100k/mmHg	G_eff=7.31421532143
-A	Neg. control: prostate cancer	interval	prostate_negctrl_d2_c2	ci_low	-0.90534141341	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: prostate cancer	interval	prostate_negctrl_d2_c2	ci_high	2.67125047283	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: prostate cancer	summary	prostate_negctrl_d2_c2	n	1237	counties	n_states=35
-A	Neg. control: colorectal cancer [state CR1+t]	interval	colorectal_negctrl_d2_c2	ci_low	-0.781860425564	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: colorectal cancer [state CR1+t]	interval	colorectal_negctrl_d2_c2	ci_high	0.299818055087	cases/100k/mmHg	state CR1+t 95% CI
-A	Neg. control: colorectal cancer	summary	colorectal_negctrl_d2_c2	effect_size	-0.241021185239	cases/100k/mmHg	G_eff=56.6595472475
-A	Neg. control: colorectal cancer	interval	colorectal_negctrl_d2_c2	ci_low	-0.659685228846	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: colorectal cancer	interval	colorectal_negctrl_d2_c2	ci_high	0.177642858368	cases/100k/mmHg	100 km Conley 95% CI
-A	Neg. control: colorectal cancer	summary	colorectal_negctrl_d2_c2	n	1188	counties	n_states=34
-A	Pos. control: melanoma (no UV) [state CR1+t]	interval	melanoma_posctrl_no_uv_d2_c2	ci_low	-0.674346811556	cases/100k/mmHg	state CR1+t 95% CI
-A	Pos. control: melanoma (no UV) [state CR1+t]	interval	melanoma_posctrl_no_uv_d2_c2	ci_high	1.82523251415	cases/100k/mmHg	state CR1+t 95% CI
-A	Pos. control: melanoma (no UV)	summary	melanoma_posctrl_no_uv_d2_c2	effect_size	0.575442851295	cases/100k/mmHg	G_eff=31.8623359618
-A	Pos. control: melanoma (no UV)	interval	melanoma_posctrl_no_uv_d2_c2	ci_low	0.212967497379	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (no UV)	interval	melanoma_posctrl_no_uv_d2_c2	ci_high	0.937918205212	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (no UV)	summary	melanoma_posctrl_no_uv_d2_c2	n	811	counties	n_states=31
-A	Pos. control: melanoma (+UV) [state CR1+t]	interval	melanoma_posctrl_with_uv_d2_c2	ci_low	-0.246231943221	cases/100k/mmHg	state CR1+t 95% CI
-A	Pos. control: melanoma (+UV) [state CR1+t]	interval	melanoma_posctrl_with_uv_d2_c2	ci_high	0.651456454943	cases/100k/mmHg	state CR1+t 95% CI
-A	Pos. control: melanoma (+UV)	summary	melanoma_posctrl_with_uv_d2_c2	effect_size	0.202612255861	cases/100k/mmHg	G_eff=32.180045529
-A	Pos. control: melanoma (+UV)	interval	melanoma_posctrl_with_uv_d2_c2	ci_low	-0.131394618547	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (+UV)	interval	melanoma_posctrl_with_uv_d2_c2	ci_high	0.536619130269	cases/100k/mmHg	100 km Conley 95% CI
-A	Pos. control: melanoma (+UV)	summary	melanoma_posctrl_with_uv_d2_c2	n	811	counties	n_states=31
-B	Primary (all 22 covs)	summary	lung_within_state_d2_c2	effect_size	-0.66197837923	cases/100k/mmHg	one-step EIF
-B	Primary (all 22 covs)	interval	lung_within_state_d2_c2	ci_low	-1.28412254055	cases/100k/mmHg	100 km Conley 95% CI
-B	Primary (all 22 covs)	interval	lung_within_state_d2_c2	ci_high	-0.0398342179058	cases/100k/mmHg	100 km Conley 95% CI
-B	Primary (all 22 covs) [LOO range]	interval	lung_within_state_d2_c2	ci_low	-0.859041402038	cases/100k/mmHg	min LOO (48)
-B	Primary (all 22 covs) [LOO range]	interval	lung_within_state_d2_c2	ci_high	-0.469038296173	cases/100k/mmHg	max LOO (05)
-B	Primary (all 22 covs)	summary	lung_within_state_d2_c2	n	1221	counties	target counties
-B	+4 lifestyle covs	summary	lung_d2_plus_lifestyle	effect_size	-1.20960368821	cases/100k/mmHg	one-step EIF
-B	+4 lifestyle covs	interval	lung_d2_plus_lifestyle	ci_low	-2.0788554116	cases/100k/mmHg	100 km Conley 95% CI
-B	+4 lifestyle covs	interval	lung_d2_plus_lifestyle	ci_high	-0.340351964817	cases/100k/mmHg	100 km Conley 95% CI
-B	+4 lifestyle covs [LOO range]	interval	lung_d2_plus_lifestyle	ci_low	-1.34216603187	cases/100k/mmHg	min LOO (31)
-B	+4 lifestyle covs [LOO range]	interval	lung_d2_plus_lifestyle	ci_high	-0.986656979581	cases/100k/mmHg	max LOO (05)
-B	+4 lifestyle covs	summary	lung_d2_plus_lifestyle	n	1102	counties	target counties
-B	Drop smoking block	summary	lung_d2_drop_smoking	effect_size	-0.864244082565	cases/100k/mmHg	one-step EIF
-B	Drop smoking block	interval	lung_d2_drop_smoking	ci_low	-1.48504698558	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop smoking block	interval	lung_d2_drop_smoking	ci_high	-0.243441179545	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop smoking block [LOO range]	interval	lung_d2_drop_smoking	ci_low	-1.0868166932	cases/100k/mmHg	min LOO (48)
-B	Drop smoking block [LOO range]	interval	lung_d2_drop_smoking	ci_high	-0.696652629378	cases/100k/mmHg	max LOO (05)
-B	Drop smoking block	summary	lung_d2_drop_smoking	n	1230	counties	target counties
-B	Drop demo/SES block	summary	lung_d2_drop_demo_ses	effect_size	-0.887570933595	cases/100k/mmHg	one-step EIF
-B	Drop demo/SES block	interval	lung_d2_drop_demo_ses	ci_low	-1.48693351297	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop demo/SES block	interval	lung_d2_drop_demo_ses	ci_high	-0.288208354223	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop demo/SES block [LOO range]	interval	lung_d2_drop_demo_ses	ci_low	-1.1200682239	cases/100k/mmHg	min LOO (55)
-B	Drop demo/SES block [LOO range]	interval	lung_d2_drop_demo_ses	ci_high	-0.734290521919	cases/100k/mmHg	max LOO (13)
-B	Drop demo/SES block	summary	lung_d2_drop_demo_ses	n	1713	counties	target counties
-B	Drop environment block	summary	lung_d2_drop_env	effect_size	-1.19223807135	cases/100k/mmHg	one-step EIF
-B	Drop environment block	interval	lung_d2_drop_env	ci_low	-1.88622199421	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop environment block	interval	lung_d2_drop_env	ci_high	-0.498254148484	cases/100k/mmHg	100 km Conley 95% CI
-B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_low	-1.31784761575	cases/100k/mmHg	min LOO (48)
-B	Drop environment block [LOO range]	interval	lung_d2_drop_env	ci_high	-1.01581030536	cases/100k/mmHg	max LOO (47)
-B	Drop environment block	summary	lung_d2_drop_env	n	1399	counties	target counties
-B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	effect_size	0.312645807839	cases/100k/mmHg	within-state permuted-A null
-B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_low	-0.190681622395	cases/100k/mmHg	100 km Conley 95% CI
-B	NULL permuted-A (d5 c3)	interval	lung_d5_c3_null	ci_high	0.815973238072	cases/100k/mmHg	100 km Conley 95% CI
-B	NULL permuted-A (d5 c3)	summary	lung_d5_c3_null	n	1216	counties	target counties
-B	loo_summary	annotation	lung_specs_sign_flips	annotation	0	count	35-state LOO sign flips across plotted specs
+panel	spec	label	selected_g	tier	est	ci_lo	ci_hi	dml_rv
+A_controls	lung_within_state_d2_c2	Lung within-state (d2, DR)	B0_gbm_origin	doubly_robust	-0.617237356807	-1.44067039763	0.206195684011	0.0264096212031
+A_controls	lung_d2_plus_temp_pm25	Lung + CHELSA temp & PM2.5*		descriptive_plugin_only	-0.817172386239	-1.77137605374	0.137031281262	
+A_controls	lung_national_no_fe_d5_c3	Lung national no-FE (d5)*		descriptive_plugin_only	-0.826834299271	-1.14145224479	-0.51221635375	
+A_controls	male_lung_within_state_d2_c2	Male lung (d2)*		descriptive_plugin_only	-1.35395946749	-2.72873211043	0.0208131754401	
+A_controls	female_lung_within_state_d2_c2	Female lung (d2)*		descriptive_plugin_only	-0.394062849631	-1.25062296678	0.462497267521	
+A_controls	breast_negctrl_d2_c2	Breast cancer (neg ctrl)*		descriptive_plugin_only	0.303813685901	-0.792316878042	1.39994424984	
+A_controls	prostate_negctrl_d2_c2	Prostate cancer (neg ctrl)*		descriptive_plugin_only	1.17692317781	-0.934219152546	3.28806550817	
+A_controls	colorectal_negctrl_d2_c2	Colorectal cancer (neg ctrl)*		descriptive_plugin_only	-0.190154834384	-0.679748211312	0.299438542544	
+A_controls	melanoma_posctrl_no_uv_d2_c2	Melanoma no UV (pos ctrl, DR)	B0_gbm_origin	doubly_robust	0.857120813372	0.165203279608	1.54903834714	0.0992521809994
+A_controls	melanoma_posctrl_with_uv_d2_c2	Melanoma + UV (pos ctrl, DR)	B0_gbm_origin	doubly_robust	0.475068470901	-0.115237189924	1.06537413173	0.0528133767404
+B_blocks	lung_within_state_d2_c2	Primary baseline (d2, DR)	B0_gbm_origin	doubly_robust	-0.617237356807	-1.44067039763	0.206195684011	0.0264096212031
+B_blocks	lung_d2_plus_temp_pm25	+ CHELSA temp & WashU PM2.5*		descriptive_plugin_only	-0.817172386239	-1.77137605374	0.137031281262	
+B_blocks	lung_d2_plus_lifestyle	+ Lifestyle block (DR)	B0_gbm_origin	doubly_robust	-0.908971700124	-1.70100460151	-0.116938798738	0.0376999843142
+B_blocks	lung_d2_drop_smoking	Drop smoking block (DR)	B0_gbm_origin	doubly_robust	-0.529661549753	-1.3521936161	0.292870516593	0.0214722262083
+B_blocks	lung_d2_drop_env	Drop environment block (DR)	B0_gbm_origin	doubly_robust	-0.983919444987	-1.61290153223	-0.354937357742	0.0710948650868
+B_blocks	lung_d2_drop_demo_ses	Drop demo/SES block*		descriptive_plugin_only	-1.01191154894	-1.83927106528	-0.184552032605	
+B_blocks	lung_within_state_d5_c3	Delta 5 mmHg baseline*		descriptive_plugin_only	-0.596146576859	-1.41329478156	0.221001627842	
+B_blocks	lung_d5_plus_temp_pm25	Delta 5 + temp & PM2.5*		descriptive_plugin_only	-0.566350518915	-1.15888069076	0.026179652931	
