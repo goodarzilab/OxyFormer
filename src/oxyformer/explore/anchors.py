@@ -1297,11 +1297,9 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
         _check(raw_units.shape == raw_psus.shape, 'exposure_units and clusters are misaligned')
         _check(raw_years.shape == raw_units.shape, 'unit_years are misaligned')
         unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
-        # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year (e.g. '2023.0:P' -> '2023:P'),
-        # only when the canonical spelling is not already used as an opaque ID for a different (year, PSU).
-        raw_keys_by_label: dict[str, set[tuple[str, str]]] = {}
-        for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
-            raw_keys_by_label.setdefault(str(unit), set()).add((str(yr), str(psu)))
+        # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year into a disjoint
+        # 'canon:' namespace so aliases like '2023.0:P' and '2023.00:P' merge cleanly without ever
+        # colliding with opaque labels owned by another (year, PSU).
         canon_list = []
         for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
             unit_s, psu_s, yr_s = str(unit), str(psu), str(yr)
@@ -1310,12 +1308,9 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
                 if pref and not _missing_text(pd.Series([pref]))[0]:
                     num = pd.to_numeric(pref, errors='coerce')
                     if pd.notna(num) and np.isfinite(num) and float(num) == float(int(num)) and str(int(num)) == yr_s:
-                        cand = f'{yr_s}:{psu_s}'
-                        existing_keys = raw_keys_by_label.get(cand)
-                        if not existing_keys or existing_keys == {(yr_s, psu_s)}:
-                            canon_list.append(cand)
-                            continue
-            canon_list.append(unit_s)
+                        canon_list.append(f'canon:{yr_s}:{psu_s}')
+                        continue
+            canon_list.append(f'raw:{unit_s}')
         canon_units = np.asarray(canon_list, dtype=object)
         table = cluster_table(a, canon_units, strata, psus=clusters)
         _check(moved.shape == table.inverse.shape, 'moved is misaligned')

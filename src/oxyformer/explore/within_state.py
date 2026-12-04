@@ -1598,7 +1598,10 @@ def run_within_state(
     # Boolean masks first: a 0/1 float target cannot index, and a 0/1 int one would index rows 0 and 1.
     target, moved = _indicator(data.target, 'target'), _indicator(data.moved, 'moved')
     data = replace(data, target=target, moved=moved)        # every later use (fits, nulls, shifts) sees masks
-    splits = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
+    obs_raw = make_balanced_county_folds(data.counties, data.states, data.a, n_splits)
+    req_obs = max((int(g.inner_splits) for g in g_learners), default=1)
+    splits, _ = null_draw_folds(data.counties, data.states, data.a, n_splits, target, req_obs, obs_raw,
+                                ids=data.ids, g_learners=g_learners)
     all_states = sorted(np.unique(data.states).tolist())
     n_t = int(target.sum())
     n_m = int(moved[target].sum())
