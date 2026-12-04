@@ -406,26 +406,48 @@ def leave_one_group_out_audit(eif_scores: Any, groups: Any, *, delivered_shift: 
     require(int(active.sum()) >= 2, 'leave-one-group-out needs at least two groups with positive weight')
     wt = w / np.where(active, c, 1.0)[inverse]      # within-group scaled weights, max 1 per active group
     phi_scale, s_scale = float(np.max(np.abs(phi))) or 1.0, float(np.max(s))
-    W_t, N_t, S_t = (np.bincount(inverse, weights=v, minlength=G)
-                     for v in (wt, wt * (phi / phi_scale), wt * (s / s_scale)))
+    W_t, N_t, S_t, abs_N_t = (np.bincount(inverse, weights=v, minlength=G)
+                              for v in (wt, wt * (phi / phi_scale), wt * (s / s_scale), wt * (np.abs(phi) / phi_scale)))
     log_c = np.full(G, -np.inf)
     log_c[active] = np.log(c[active])
     log_cm = _all_but_one_max(log_c)               # finite: at least two groups are active
     c_active = np.where(active, c, 0.0)
     cm = _all_but_one_max(c_active)
-    N_c, S_c = np.zeros(G), np.zeros(G)
+    N_c, S_c, abs_N_c = np.zeros(G), np.zeros(G), np.zeros(G)
     for scale in np.unique(cm[active]):            # at most two positive values: largest and second-largest c
         m = active & (cm == scale)
         with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
             ratio = np.where(c_active >= scale, 1.0, c_active / scale)
         a = np.where(active, ratio, 0.0)           # exact linear scaling; no exp(log) drift, zero overflow
-        N_c[m], S_c[m] = _all_but_one(a * N_t)[m], _all_but_one(a * S_t)[m]
+        N_c[m], S_c[m], abs_N_c[m] = _all_but_one(a * N_t)[m], _all_but_one(a * S_t)[m], _all_but_one(a * abs_N_t)[m]
     unit = phi_scale / s_scale
     defined = active & (S_c > 0)
     loo = np.where(defined, N_c / np.where(defined, S_c, 1.0) * unit, np.nan)
     c_max = float(c_active.max())
     a = np.where(active, c_active / c_max, 0.0)
     beta = float(a @ N_t) / float(a @ S_t) * unit
+    # Exact Fraction recheck whenever signed cancellation leaves |numerator| << sum(|terms|).
+    cancel_g = np.flatnonzero(defined & (np.abs(N_c) <= 1e-8 * abs_N_c) & (abs_N_c > 0))
+    cancel_full = abs(float(a @ N_t)) <= 1e-8 * float(a @ abs_N_t) and float(a @ abs_N_t) > 0
+    if len(cancel_g) > 0 or cancel_full:
+        from fractions import Fraction
+        grp_num = [Fraction(0)] * G
+        grp_den = [Fraction(0)] * G
+        for i in range(n):
+            g_i = int(inverse[i])
+            if not active[g_i] or w[i] == 0.0:
+                continue
+            wf = Fraction.from_float(float(w[i]))
+            grp_num[g_i] += wf * Fraction.from_float(float(phi[i]))
+            grp_den[g_i] += wf * Fraction.from_float(float(s[i]))
+        tot_num = sum(grp_num, Fraction(0))
+        tot_den = sum(grp_den, Fraction(0))
+        if cancel_full and tot_den > 0:
+            beta = float(tot_num / tot_den)
+        for g_i in cancel_g.tolist():
+            rem_den = tot_den - grp_den[g_i]
+            if rem_den > 0:
+                loo[g_i] = float((tot_num - grp_num[g_i]) / rem_den)
     W_share = a * W_t / float(a @ W_t)
     with np.errstate(divide='ignore'):
         log_u = log_c + log_cm + np.log(np.abs(N_t * S_c - S_t * N_c))

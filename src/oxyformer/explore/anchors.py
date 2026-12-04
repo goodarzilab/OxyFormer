@@ -1286,12 +1286,28 @@ def permute_cluster_within_stratum(a: Any, moved: Any, clusters: Any, strata: An
         _, first = np.unique(canon_units, return_index=True)
         years = row_years[first].tolist()
     else:
-        table = cluster_table(a, exposure_units, strata, psus=clusters)
-        _check(moved.shape == table.inverse.shape, 'moved is misaligned')
+        raw_units = np.asarray(exposure_units, dtype=object).reshape(-1)
+        raw_psus = np.asarray(clusters, dtype=object).reshape(-1)
         raw_years = np.asarray(unit_years, dtype=object).reshape(-1)
-        _check(raw_years.shape == table.inverse.shape, 'unit_years are misaligned')
+        _check(raw_units.shape == raw_psus.shape, 'exposure_units and clusters are misaligned')
+        _check(raw_years.shape == raw_units.shape, 'unit_years are misaligned')
         unit_years = _canonical_years(raw_years, 'unit_years')       # 2024, 2024.0 and '2024' are one year
-        _, first = np.unique(np.asarray(exposure_units), return_index=True)
+        # Canonicalize "<year>:<psu>" spellings whose prefix matches the explicit year (e.g. '2023.0:P' -> '2023:P').
+        canon_list = []
+        for unit, psu, yr in zip(raw_units.tolist(), raw_psus.tolist(), unit_years.tolist()):
+            unit_s, psu_s = str(unit), str(psu)
+            if unit_s.endswith(':' + psu_s) and len(unit_s) > len(psu_s) + 1:
+                pref = unit_s[:-len(psu_s) - 1].strip()
+                if pref and not _missing_text(pd.Series([pref]))[0]:
+                    num = pd.to_numeric(pref, errors='coerce')
+                    if pd.notna(num) and np.isfinite(num) and float(num) == float(int(num)) and str(int(num)) == str(yr):
+                        canon_list.append(f'{yr}:{psu_s}')
+                        continue
+            canon_list.append(unit_s)
+        canon_units = np.asarray(canon_list, dtype=object)
+        table = cluster_table(a, canon_units, strata, psus=clusters)
+        _check(moved.shape == table.inverse.shape, 'moved is misaligned')
+        _, first = np.unique(canon_units, return_index=True)
         _check(bool((unit_years == unit_years[first][table.inverse]).all()), 'unit_years vary within an exposure unit')
         years = unit_years[first].tolist()
     psu_labels, unit_psu = np.unique(table.psus, return_inverse=True)
@@ -2526,9 +2542,9 @@ def _fmt(value: Any, spec: str = '+.4f') -> str:
 
 def render_anchor_markdown(payload: Mapping[str, Any]) -> str:
     """Markdown readout carrying the exploratory notice and every permanent reporting invariant."""
-    # A null ran only if the payload records one (its distribution or seed) *and* a scheme holds its estimate: a
+    # A null ran only if the payload records a null_distribution *and* a scheme holds its estimate: a
     # no-null run may use ANCHOR_NULL_LABEL as an ordinary combination label, and a stored seed alone is no null.
-    ran = payload.get('null_distribution') is not None or payload.get('null_seed') is not None
+    ran = payload.get('null_distribution') is not None
     with_null = ([scheme for scheme, models in payload['results'].items() if ANCHOR_NULL_LABEL in models]
                  if ran else [])
     without_null = [scheme for scheme in payload['results'] if scheme not in with_null]

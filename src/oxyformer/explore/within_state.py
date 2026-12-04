@@ -1501,12 +1501,28 @@ def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray
     """
     counties, target = np.asarray(counties), np.asarray(target, dtype=bool)
     ids = None if ids is None else np.asarray(ids)
-    for scheme, balance in (('exposure_balanced', None), ('target_balanced', target)):
-        splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=balance)
-        if _null_folds_feasible(splits, counties, target, required, ids, g_learners):
-            return splits, scheme
+
+    def _try_rotations(cand: Sequence[tuple[np.ndarray, np.ndarray]]) -> list | None:
+        base = list(cand)
+        k = len(base)
+        for r in range(1, k):
+            rot = base[r:] + base[:r]
+            if _null_folds_feasible(rot, counties, target, required, ids, g_learners):
+                return rot
+        return None
+
+    exp_splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=None)
+    if _null_folds_feasible(exp_splits, counties, target, required, ids, g_learners):
+        return exp_splits, 'exposure_balanced'
+    tgt_splits = make_balanced_county_folds(counties, states, a_null, n_splits, target=target)
+    if _null_folds_feasible(tgt_splits, counties, target, required, ids, g_learners):
+        return tgt_splits, 'target_balanced'
     if _null_folds_feasible(observed, counties, target, required, ids, g_learners):
         return list(observed), 'observed'
+    for scheme, cand in (('exposure_balanced', exp_splits), ('target_balanced', tgt_splits), ('observed', observed)):
+        ok = _try_rotations(cand)
+        if ok is not None:
+            return ok, scheme
     # Deterministic tie-order search over county labels preserving state & exposure balance when a cap collapses a fold.
     uniq_c, inv_c = np.unique(counties, return_inverse=True)
     n_c = len(uniq_c)
@@ -1518,6 +1534,9 @@ def null_draw_folds(counties: np.ndarray, states: np.ndarray, a_null: np.ndarray
             cand = make_balanced_county_folds(remapped, states, a_null, n_splits, target=balance)
             if _null_folds_feasible(cand, counties, target, required, ids, g_learners):
                 return cand, 'target_balanced' if balance is not None else 'exposure_balanced'
+            ok = _try_rotations(cand)
+            if ok is not None:
+                return ok, 'target_balanced' if balance is not None else 'exposure_balanced'
     return list(observed), 'observed'
 
 
